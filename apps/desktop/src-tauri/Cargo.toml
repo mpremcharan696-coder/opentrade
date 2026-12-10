@@ -21,11 +21,12 @@ shared-types = { path = "../../../crates/shared-types" }
 transaction-validation = { path = "../../../crates/transaction-validation" }
 protocol-pump = { path = "../../../crates/protocol-pump" }
 protocol-pumpswap = { path = "../../../crates/protocol-pumpswap" }
-protocol-okx-router = { path = "../../../crates/protocol-okx-router" }
+protocol-launchlab = { path = "../../../crates/protocol-launchlab" }
 spl-associated-token-account = { workspace = true }
 aes-gcm = "0.10"
 argon2 = "0.5"
 zeroize = { version = "1", features = ["derive"] }
+ed25519-dalek = { version = "1.0.1", default-features = false, features = ["u64_backend"] }
 bs58 = "0.5"
 thiserror = "2"
 tracing = "0.1"

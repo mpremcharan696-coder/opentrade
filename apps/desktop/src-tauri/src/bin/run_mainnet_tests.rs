@@ -7,7 +7,6 @@ use solana_sdk::pubkey::Pubkey;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const HELIUS_RPC: &str = "https://mainnet.helius-rpc.com/?api-key=eda6e938-7c34-4332-bf0e-3722786de677";
 const TRADER_WALLET: Pubkey = pubkey!("B8JpbSBJt92cLExiRm7Ssx3fXFFDfpcuZHNQqyVwufAc");
 const TREASURY_WALLET: Pubkey = pubkey!("AnWnLUpa1ohdgp3WRmhPpxXEusmcEDZNtYTsCM8qq9eH");
 const WSOL_MINT: &str = "So11111111111111111111111111111111111111112";
@@ -102,6 +101,8 @@ async fn prepare_candidate(req: &PrepareSwapRequest) -> Result<PreparedSwapCandi
 
 #[tokio::main]
 async fn main() {
+    let helius_rpc = std::env::var("HELIUS_RPC_URL")
+        .expect("Set HELIUS_RPC_URL to your Helius mainnet endpoint before running live transaction tests");
     println!("============================================================");
     println!("  SOLANA LIVE MAINNET END-TO-END EXECUTION TEST SUITE");
     println!("============================================================");
@@ -111,11 +112,11 @@ async fn main() {
     println!("Trader wallet: {}", TRADER_WALLET);
     println!("Platform treasury: {}", TREASURY_WALLET);
 
-    let rpc = HttpSolanaRpc::new(HELIUS_RPC.to_string());
+    let rpc = HttpSolanaRpc::new(helius_rpc.clone());
 
     // 1. Initial State
-    let initial_trader_sol = get_sol_balance(HELIUS_RPC, &TRADER_WALLET).await.unwrap_or(0);
-    let initial_treasury_sol = get_sol_balance(HELIUS_RPC, &TREASURY_WALLET).await.unwrap_or(0);
+    let initial_trader_sol = get_sol_balance(&helius_rpc, &TRADER_WALLET).await.unwrap_or(0);
+    let initial_treasury_sol = get_sol_balance(&helius_rpc, &TREASURY_WALLET).await.unwrap_or(0);
 
     println!(
         "\n[INITIAL BALANCES]\n  Trader SOL:   {:.6} SOL ({} lamports)\n  Treasury SOL: {:.6} SOL ({} lamports)",
@@ -209,7 +210,7 @@ async fn main() {
     println!("------------------------------------------------------------");
 
     let cate_mint_pk = CATE_MINT.parse::<Pubkey>().unwrap();
-    let cate_balance = get_token_balance(HELIUS_RPC, &TRADER_WALLET, &cate_mint_pk).await.unwrap_or(0);
+    let cate_balance = get_token_balance(&helius_rpc, &TRADER_WALLET, &cate_mint_pk).await.unwrap_or(0);
     println!("Current on-chain $CATE balance: {} atomic", cate_balance);
 
     if cate_balance > 0 {
@@ -355,7 +356,7 @@ async fn main() {
     println!("------------------------------------------------------------");
 
     let bonk_mint_pk = BONK_MINT.parse::<Pubkey>().unwrap();
-    let bonk_balance = get_token_balance(HELIUS_RPC, &TRADER_WALLET, &bonk_mint_pk).await.unwrap_or(0);
+    let bonk_balance = get_token_balance(&helius_rpc, &TRADER_WALLET, &bonk_mint_pk).await.unwrap_or(0);
     println!("Current on-chain $BONK balance: {} atomic", bonk_balance);
 
     if bonk_balance > 0 {
@@ -431,8 +432,8 @@ async fn main() {
     println!("\n------------------------------------------------------------");
     println!(">>> TEST 5: PLATFORM TREASURY FEE AUDIT");
     println!("------------------------------------------------------------");
-    let final_trader_sol = get_sol_balance(HELIUS_RPC, &TRADER_WALLET).await.unwrap_or(0);
-    let final_treasury_sol = get_sol_balance(HELIUS_RPC, &TREASURY_WALLET).await.unwrap_or(0);
+    let final_trader_sol = get_sol_balance(&helius_rpc, &TRADER_WALLET).await.unwrap_or(0);
+    let final_treasury_sol = get_sol_balance(&helius_rpc, &TREASURY_WALLET).await.unwrap_or(0);
 
     let fee_delta = final_treasury_sol.saturating_sub(initial_treasury_sol);
     println!("Initial Treasury: {} lamports", initial_treasury_sol);

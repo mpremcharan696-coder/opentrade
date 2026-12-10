@@ -23,7 +23,7 @@ use shared_types::swap::{PreparedSwapCandidate, SwapExecutionStatus, SwapSubmiss
 use solana_sdk::address_lookup_table::AddressLookupTableAccount;
 use solana_sdk::message::VersionedMessage;
 use transaction_validation::validator::{
-    fetch_and_validate_address_lookup_tables, validate_swap_candidate_with_alts,
+    fetch_and_validate_address_lookup_tables,
 };
 
 use crate::keystore::{decrypt_keypair, load_keystore};
@@ -35,6 +35,12 @@ pub struct RpcSignatureStatus {
     pub confirmations: Option<usize>,
     pub err: Option<serde_json::Value>,
     pub confirmation_status: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RpcAccountData {
+    pub owner: Pubkey,
+    pub data: Vec<u8>,
 }
 
 /// Details of RPC preflight simulation rejection or ambiguous submission error.
@@ -60,6 +66,7 @@ pub trait SolanaRpc: Send + Sync {
     fn send_transaction(&self, tx_base64: &str, skip_preflight: bool) -> impl std::future::Future<Output = Result<String, RpcSubmissionError>> + Send;
     fn get_signature_status(&self, signature: &str) -> impl std::future::Future<Output = Result<Option<RpcSignatureStatus>, String>> + Send;
     fn fetch_lookup_tables(&self, keys: &[Pubkey]) -> impl std::future::Future<Output = Result<Vec<AddressLookupTableAccount>, String>> + Send;
+    fn fetch_account_data(&self, key: &Pubkey) -> impl std::future::Future<Output = Result<Option<RpcAccountData>, String>> + Send;
 }
 
 /// Real HTTP JSON-RPC client for Solana cluster communication.
@@ -79,6 +86,30 @@ impl HttpSolanaRpc {
 }
 
 impl SolanaRpc for HttpSolanaRpc {
+    async fn fetch_account_data(&self, key: &Pubkey) -> Result<Option<RpcAccountData>, String> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "getAccountInfo",
+            "params": [key.to_string(), {"encoding": "base64", "commitment": "confirmed"}]
+        });
+        let response = self.client.post(&self.rpc_url).json(&body).send().await
+            .map_err(|e| format!("RPC transport error fetching account {}: {}", key, e))?;
+        if !response.status().is_success() {
+            return Err(format!("RPC returned HTTP {} fetching account {}", response.status(), key));
+        }
+        let value: serde_json::Value = response.json().await
+            .map_err(|e| format!("Failed to parse getAccountInfo response: {}", e))?;
+        if let Some(error) = value.get("error").filter(|v| !v.is_null()) {
+            return Err(format!("RPC error fetching account {}: {}", key, error));
+        }
+        let account = &value["result"]["value"];
+        if account.is_null() { return Ok(None); }
+        let owner = account["owner"].as_str().ok_or("Account response missing owner")?
+            .parse::<Pubkey>().map_err(|e| format!("Invalid account owner: {}", e))?;
+        let encoded = account["data"][0].as_str().ok_or("Account response missing base64 data")?;
+        let data = STANDARD.decode(encoded).map_err(|e| format!("Invalid account base64: {}", e))?;
+        Ok(Some(RpcAccountData { owner, data }))
+    }
+
     async fn get_block_height(&self) -> Result<u64, String> {
         let body = serde_json::json!({
             "jsonrpc": "2.0",
@@ -254,8 +285,10 @@ impl SolanaRpc for HttpSolanaRpc {
     }
 }
 
-/// Sign an independently validated candidate and submit to Solana RPC with confirmation tracking.
-pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
+/// Sign an independently validated candidate locally using decrypted keystore.
+///
+/// Private key NEVER leaves the local machine. Keypair is dropped and zeroized immediately after signing.
+pub async fn sign_swap_candidate_locally<R: SolanaRpc>(
     candidate: &PreparedSwapCandidate,
     expected_signer_str: &str,
     password: &str,
@@ -263,12 +296,10 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
     keystore_dir: &Path,
     fee_tier: Option<FeeTier>,
     rpc: &R,
-    polling_timeout_secs: u64,
-    polling_interval_millis: u64,
-) -> SwapSubmissionResult {
+) -> Result<(String, String), SwapSubmissionResult> {
     // 1. Mainnet Safety Gate enforcement
     if !cluster_safety_confirmed {
-        return SwapSubmissionResult {
+        return Err(SwapSubmissionResult {
             status: SwapExecutionStatus::Failed,
             signature: None,
             slot: None,
@@ -277,12 +308,12 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
             logs: Vec::new(),
             explorer_url: None,
             blockhash_expired: false,
-        };
+        });
     }
 
     // 2. Reject empty password
     if password.trim().is_empty() {
-        return SwapSubmissionResult {
+        return Err(SwapSubmissionResult {
             status: SwapExecutionStatus::Failed,
             signature: None,
             slot: None,
@@ -291,14 +322,14 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
             logs: Vec::new(),
             explorer_url: None,
             blockhash_expired: false,
-        };
+        });
     }
 
     // 3. Expected signer parse
     let expected_signer = match expected_signer_str.parse::<Pubkey>() {
         Ok(pk) => pk,
         Err(e) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -307,7 +338,7 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
     };
 
@@ -315,7 +346,7 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
     let tx_bytes = match STANDARD.decode(&candidate.unsigned_tx_base64) {
         Ok(b) => b,
         Err(e) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -324,14 +355,14 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
     };
 
     let unsigned_tx: VersionedTransaction = match bincode::deserialize(&tx_bytes) {
         Ok(t) => t,
         Err(e) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -340,7 +371,7 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
     };
 
@@ -356,7 +387,7 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
         let tables = match rpc.fetch_lookup_tables(&table_keys).await {
             Ok(t) => t,
             Err(e) => {
-                return SwapSubmissionResult {
+                return Err(SwapSubmissionResult {
                     status: SwapExecutionStatus::Failed,
                     signature: None,
                     slot: None,
@@ -365,14 +396,14 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                     logs: Vec::new(),
                     explorer_url: None,
                     blockhash_expired: false,
-                };
+                });
             }
         };
 
         let candidate_alts = match candidate.parsed_address_lookup_tables() {
             Ok(a) => a,
             Err(e) => {
-                return SwapSubmissionResult {
+                return Err(SwapSubmissionResult {
                     status: SwapExecutionStatus::Failed,
                     signature: None,
                     slot: None,
@@ -381,12 +412,12 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                     logs: Vec::new(),
                     explorer_url: None,
                     blockhash_expired: false,
-                };
+                });
             }
         };
 
         if candidate_alts.len() != tables.len() {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -398,14 +429,14 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
 
         for on_chain_table in &tables {
             let cand_table = match candidate_alts.iter().find(|c| c.key == on_chain_table.key) {
                 Some(c) => c,
                 None => {
-                    return SwapSubmissionResult {
+                    return Err(SwapSubmissionResult {
                         status: SwapExecutionStatus::Failed,
                         signature: None,
                         slot: None,
@@ -417,12 +448,12 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                         logs: Vec::new(),
                         explorer_url: None,
                         blockhash_expired: false,
-                    };
+                    });
                 }
             };
 
             if cand_table.addresses != on_chain_table.addresses {
-                return SwapSubmissionResult {
+                return Err(SwapSubmissionResult {
                     status: SwapExecutionStatus::Failed,
                     signature: None,
                     slot: None,
@@ -434,7 +465,7 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                     logs: Vec::new(),
                     explorer_url: None,
                     blockhash_expired: false,
-                };
+                });
             }
         }
 
@@ -450,8 +481,23 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
         tier: fee_tier.unwrap_or(FeeTier::Default),
     };
 
-    if let Err(val_err) = validate_swap_candidate_with_alts(candidate, &expected_signer, &fee_config, &on_chain_alts) {
-        return SwapSubmissionResult {
+    let expected_creator_vault = if candidate.selected_route_source == "launchlab"
+        || candidate.selected_route_source == "raydium_launchlab"
+    {
+        match fetch_launchlab_creator_fee_vault(candidate, rpc).await {
+            Ok(vault) => Some(vault),
+            Err(error) => return Err(SwapSubmissionResult {
+                status: SwapExecutionStatus::Failed, signature: None, slot: None,
+                confirmations: None, error: Some(format!("LaunchLab pool verification failed before signing: {}", error)),
+                logs: Vec::new(), explorer_url: None, blockhash_expired: false,
+            }),
+        }
+    } else { None };
+
+    if let Err(val_err) = transaction_validation::validator::validate_swap_candidate_with_alts_and_creator_vault(
+        candidate, &expected_signer, &fee_config, &on_chain_alts, expected_creator_vault,
+    ) {
+        return Err(SwapSubmissionResult {
             status: SwapExecutionStatus::Failed,
             signature: None,
             slot: None,
@@ -460,12 +506,12 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
             logs: Vec::new(),
             explorer_url: None,
             blockhash_expired: false,
-        };
+        });
     }
 
     let tx_msg_blockhash = unsigned_tx.message.recent_blockhash().to_string();
     if tx_msg_blockhash != candidate.recent_blockhash {
-        return SwapSubmissionResult {
+        return Err(SwapSubmissionResult {
             status: SwapExecutionStatus::Failed,
             signature: None,
             slot: None,
@@ -477,14 +523,14 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
             logs: Vec::new(),
             explorer_url: None,
             blockhash_expired: false,
-        };
+        });
     }
 
     // 6. Verify blockhash freshness and cluster expiry bounds before touching keypair
     let current_height = match rpc.get_block_height().await {
         Ok(h) => h,
         Err(e) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -493,12 +539,12 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
     };
 
     if current_height >= candidate.last_valid_block_height {
-        return SwapSubmissionResult {
+        return Err(SwapSubmissionResult {
             status: SwapExecutionStatus::Expired,
             signature: None,
             slot: None,
@@ -510,11 +556,11 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
             logs: Vec::new(),
             explorer_url: None,
             blockhash_expired: true,
-        };
+        });
     }
 
     if candidate.last_valid_block_height.saturating_sub(current_height) < 4 {
-        return SwapSubmissionResult {
+        return Err(SwapSubmissionResult {
             status: SwapExecutionStatus::Expired,
             signature: None,
             slot: None,
@@ -526,13 +572,13 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
             logs: Vec::new(),
             explorer_url: None,
             blockhash_expired: true,
-        };
+        });
     }
 
     // Blockhash validity check via RPC method (Fail-Closed) bound directly to the transaction message's blockhash
     match rpc.is_blockhash_valid(&tx_msg_blockhash).await {
         Ok(false) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Expired,
                 signature: None,
                 slot: None,
@@ -544,10 +590,10 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: true,
-            };
+            });
         }
         Err(e) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -559,7 +605,7 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
         Ok(true) => {}
     }
@@ -568,7 +614,7 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
     let keystore = match load_keystore(expected_signer_str, keystore_dir) {
         Ok(k) => k,
         Err(e) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -577,14 +623,14 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
     };
 
     let keypair = match decrypt_keypair(&keystore, password) {
         Ok(kp) => kp,
         Err(e) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -593,13 +639,13 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
     };
 
     // Public key ownership verification
     if keypair.pubkey() != expected_signer {
-        return SwapSubmissionResult {
+        return Err(SwapSubmissionResult {
             status: SwapExecutionStatus::Failed,
             signature: None,
             slot: None,
@@ -611,14 +657,14 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
             logs: Vec::new(),
             explorer_url: None,
             blockhash_expired: false,
-        };
+        });
     }
 
     // 8. Sign the transaction message using decrypted keypair
     let signed_tx = match VersionedTransaction::try_new(unsigned_tx.message, &[&keypair]) {
         Ok(tx) => tx,
         Err(e) => {
-            return SwapSubmissionResult {
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: None,
                 slot: None,
@@ -627,7 +673,7 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: None,
                 blockhash_expired: false,
-            };
+            });
         }
     };
 
@@ -636,12 +682,12 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
 
     let signature_bytes = signed_tx.signatures[0];
     let signature_str = bs58::encode(&signature_bytes).into_string();
-    let explorer_url = format!("https://solscan.io/tx/{}", signature_str);
 
     let signed_tx_bytes = match bincode::serialize(&signed_tx) {
         Ok(b) => b,
         Err(e) => {
-            return SwapSubmissionResult {
+            let explorer_url = format!("https://solscan.io/tx/{}", signature_str);
+            return Err(SwapSubmissionResult {
                 status: SwapExecutionStatus::Failed,
                 signature: Some(signature_str.clone()),
                 slot: None,
@@ -650,10 +696,111 @@ pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
                 logs: Vec::new(),
                 explorer_url: Some(explorer_url),
                 blockhash_expired: false,
-            };
+            });
         }
     };
     let signed_tx_base64 = STANDARD.encode(&signed_tx_bytes);
+
+    Ok((signed_tx_base64, signature_str))
+}
+
+async fn fetch_launchlab_creator_fee_vault<R: SolanaRpc>(
+    candidate: &PreparedSwapCandidate,
+    rpc: &R,
+) -> Result<Pubkey, String> {
+    let pool_key = candidate.pool_address.as_deref().ok_or("LaunchLab candidate has no pool address")?
+        .parse::<Pubkey>().map_err(|e| format!("Invalid LaunchLab pool address: {}", e))?;
+    let input_mint = candidate.input_mint.parse::<Pubkey>().map_err(|e| format!("Invalid input mint: {}", e))?;
+    let output_mint = candidate.output_mint.parse::<Pubkey>().map_err(|e| format!("Invalid output mint: {}", e))?;
+    let (base_mint, quote_mint) = if input_mint == protocol_launchlab::addresses::WSOL_MINT {
+        (output_mint, input_mint)
+    } else {
+        (input_mint, output_mint)
+    };
+    if quote_mint != protocol_launchlab::addresses::WSOL_MINT {
+        return Err("Only WSOL-quoted LaunchLab pools are supported".into());
+    }
+    let account = rpc.fetch_account_data(&pool_key).await?
+        .ok_or_else(|| format!("LaunchLab pool {} is missing on-chain", pool_key))?;
+    if account.owner != protocol_launchlab::addresses::LAUNCHLAB_PROGRAM {
+        return Err(format!("LaunchLab pool owner mismatch: {}", account.owner));
+    }
+    let pool = protocol_launchlab::state::LaunchLabPoolState::try_from_slice(pool_key, &account.data)
+        .map_err(|e| format!("Invalid LaunchLab pool state: {}", e))?;
+    if pool.status != 0 || pool.pool_address != pool_key || pool.base_mint != base_mint || pool.quote_mint != quote_mint {
+        return Err("LaunchLab pool state is inactive or does not match candidate pool/mints".into());
+    }
+    Ok(protocol_launchlab::addresses::derive_creator_fee_vault(&pool.creator, &pool.quote_mint).0)
+}
+
+/// Submit a signed swap transaction to the strategy server for fee validation and RPC broadcast.
+pub async fn submit_signed_swap_candidate_to_server(
+    server_url: &str,
+    signed_tx_base64: &str,
+    candidate: &PreparedSwapCandidate,
+    expected_signer: &str,
+) -> Result<SwapSubmissionResult, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(20000))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let req = shared_types::swap::SubmitSignedSwapRequest {
+        signed_tx_base64: signed_tx_base64.to_string(),
+        candidate: candidate.clone(),
+        expected_signer: expected_signer.to_string(),
+    };
+
+    let endpoint = format!("{}/api/v1/swap/submit", server_url.trim_end_matches('/'));
+    let res = client
+        .post(&endpoint)
+        .json(&req)
+        .send()
+        .await
+        .map_err(|e| format!("Strategy server submit request failed ({}): {}", endpoint, e))?;
+
+    if !res.status().is_success() {
+        let status = res.status();
+        let body = res.text().await.unwrap_or_default();
+        return Err(format!("Strategy server submit error (HTTP {}): {}", status, body));
+    }
+
+    let submission_result = res
+        .json::<SwapSubmissionResult>()
+        .await
+        .map_err(|e| format!("Failed to parse server submission response: {}", e))?;
+
+    Ok(submission_result)
+}
+
+/// Sign an independently validated candidate and submit to Solana RPC with confirmation tracking.
+pub async fn sign_and_submit_swap_candidate<R: SolanaRpc>(
+    candidate: &PreparedSwapCandidate,
+    expected_signer_str: &str,
+    password: &str,
+    cluster_safety_confirmed: bool,
+    keystore_dir: &Path,
+    fee_tier: Option<FeeTier>,
+    rpc: &R,
+    polling_timeout_secs: u64,
+    polling_interval_millis: u64,
+) -> SwapSubmissionResult {
+    let (signed_tx_base64, signature_str) = match sign_swap_candidate_locally(
+        candidate,
+        expected_signer_str,
+        password,
+        cluster_safety_confirmed,
+        keystore_dir,
+        fee_tier,
+        rpc,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(fail_res) => return fail_res,
+    };
+
+    let explorer_url = format!("https://solscan.io/tx/{}", signature_str);
 
     // 8. Submit signed transaction via Solana RPC with preflight enabled
     match rpc.send_transaction(&signed_tx_base64, false).await {
@@ -928,6 +1075,10 @@ mod tests {
             }
             Ok(Vec::new())
         }
+
+        async fn fetch_account_data(&self, _key: &Pubkey) -> Result<Option<RpcAccountData>, String> {
+            Ok(None)
+        }
     }
 
     fn mock_token(mint: Pubkey) -> TokenInfo {
@@ -1026,6 +1177,7 @@ mod tests {
             expires_at: "2026-10-28T20:02:00Z".to_string(),
             unsigned_tx_base64: b64,
             summary,
+            order_trigger_leg: None,
             address_lookup_tables: Vec::new(),
         }
     }
@@ -1989,6 +2141,7 @@ mod tests {
                 tx_byte_size: tx_bytes.len(),
                 quote_freshness_ms: 100,
             },
+            order_trigger_leg: None,
             address_lookup_tables: vec![
                 shared_types::swap::AddressLookupTableEntry {
                     key: alt.key.to_string(),

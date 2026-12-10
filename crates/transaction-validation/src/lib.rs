@@ -5,12 +5,16 @@
 //! against user trade intents, ensuring no arbitrary transactions are signed.
 
 pub mod allowlist;
+pub mod limit_order;
 pub mod simulator;
 pub mod validator;
 
 pub use allowlist::is_program_allowed;
+pub use limit_order::{
+    evaluate_limit_order_trigger, validate_limit_order_candidate, LimitOrderValidationError,
+    TriggerEvaluationResult,
+};
 pub use simulator::{SimulationError, SimulationResult, simulate_transaction_rpc};
 pub use validator::{
-    TradePreview, ValidationError, validate_and_simulate_swap_candidate, validate_swap_candidate,
-    validate_transaction,
+    ValidationError, validate_and_simulate_swap_candidate, validate_swap_candidate,
 };

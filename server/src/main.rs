@@ -2,6 +2,7 @@
 
 use solana_sdk::pubkey;
 use std::net::SocketAddr;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use trading_server::create_app;
@@ -17,13 +18,21 @@ async fn main() -> anyhow::Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
+    trading_server::solana_rpc::load_server_dotenv();
+
     // Default platform treasury wallet configured for mainnet fee collection
     let default_fee_wallet = pubkey!("AnWnLUpa1ohdgp3WRmhPpxXEusmcEDZNtYTsCM8qq9eH");
-    let rpc_url = std::env::var("SOLANA_RPC_URL").unwrap_or_else(|_| {
-        "https://mainnet.helius-rpc.com/?api-key=eda6e938-7c34-4332-bf0e-3722786de677".to_string()
-    });
+    let rpc_url = std::env::var("HELIUS_RPC_URL")
+        .map_err(|_| anyhow::anyhow!("Set HELIUS_RPC_URL to the server-side Helius endpoint"))?;
 
-    let state = AppState::new(default_fee_wallet, rpc_url);
+    // Fails startup if durable storage or KMS encryption key is unavailable
+    let state = AppState::new(default_fee_wallet, rpc_url)?;
+
+    // Start supervised keeper background task with graceful shutdown
+    let cancel_token = CancellationToken::new();
+    let keeper_cancel = cancel_token.clone();
+    let keeper_handle = state.inner.keeper.clone().start_supervised(keeper_cancel);
+
     let app = create_app(state);
 
     let port = std::env::var("PORT")
@@ -35,7 +44,23 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Starting trading strategy server on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+
+    // Serve with graceful shutdown on Ctrl-C
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("Failed to install Ctrl+C signal handler");
+        tracing::info!("Received Ctrl+C, initiating graceful shutdown of server and keeper...");
+        cancel_token.cancel();
+    })
+    .await?;
+
+    let _ = keeper_handle.await;
+    tracing::info!("Server and keeper stopped cleanly.");
 
     Ok(())
 }

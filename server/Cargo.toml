@@ -15,7 +15,7 @@ path = "src/main.rs"
 shared-types = { workspace = true }
 protocol-pump = { workspace = true }
 protocol-pumpswap = { workspace = true }
-protocol-okx-router = { workspace = true }
+protocol-launchlab = { workspace = true }
 transaction-validation = { workspace = true }
 solana-sdk = { workspace = true }
 spl-token = { workspace = true }
@@ -35,3 +35,10 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 rand = { workspace = true }
+parking_lot = "0.12"
+rusqlite = { version = "0.32", features = ["bundled"] }
+zeroize = { workspace = true }
+ed25519-dalek = { version = "1.0.1", default-features = false, features = ["u64_backend"] }
+aes-gcm = { workspace = true }
+sha2 = "0.10"
+tokio-util = "0.7"

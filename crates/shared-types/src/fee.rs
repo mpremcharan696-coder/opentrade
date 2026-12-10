@@ -65,6 +65,16 @@ pub struct FeeConfig {
     pub tier: FeeTier,
 }
 
+impl Default for FeeConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            fee_wallet: CONFIGURED_PLATFORM_TREASURY,
+            tier: FeeTier::Default,
+        }
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum FeeError {
     #[error("fee amount overflow for input {input_atomic} at {rate_bps} bps")]

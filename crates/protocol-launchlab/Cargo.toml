@@ -1,0 +1,11 @@
+[package]
+name = "protocol-launchlab"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+solana-sdk = { workspace = true }
+spl-token = { workspace = true }
+spl-associated-token-account = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

@@ -158,6 +158,7 @@ fn build_valid_pump_candidate(
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     }
 }
@@ -262,6 +263,7 @@ fn test_valid_pumpswap_candidate_passes_validation() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -856,6 +858,7 @@ fn test_adversarial_sell_fee_before_swap_rejected() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -938,6 +941,7 @@ fn test_valid_sell_candidate_deducts_fee_from_proceeds() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -1053,6 +1057,7 @@ fn test_pumpswap_with_token_2022_vault_program() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -1079,8 +1084,9 @@ fn test_unsupported_okx_candidate_rejected_by_validator() {
     instructions.push(system_instruction::transfer(&signer, &treasury, fee_lamports));
 
     // OKX Router instruction without a valid Pump or PumpSwap trade instruction
+    let okx_program_id = solana_sdk::pubkey!("proVF4pMXVaYqmy4NjniPh4pqKNfMmsihgd4wdkCX3u");
     let okx_ix = Instruction {
-        program_id: protocol_okx_router::addresses::OKX_ROUTER_PROGRAM_ID,
+        program_id: okx_program_id,
         accounts: vec![
             AccountMeta::new(signer, true),
             AccountMeta::new_readonly(mint, false),
@@ -1104,7 +1110,7 @@ fn test_unsupported_okx_candidate_rejected_by_validator() {
         program_ids: vec![
             solana_sdk::compute_budget::id().to_string(),
             solana_sdk::system_program::ID.to_string(),
-            protocol_okx_router::addresses::OKX_ROUTER_PROGRAM_ID.to_string(),
+            okx_program_id.to_string(),
         ],
         writable_accounts,
         signer_accounts: vec![signer.to_string()],
@@ -1138,6 +1144,7 @@ fn test_unsupported_okx_candidate_rejected_by_validator() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -1245,6 +1252,7 @@ fn test_valid_pumpswap_sell_candidate_unwraps_wsol_and_deducts_fee() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -1348,6 +1356,7 @@ fn test_pumpswap_sell_without_wsol_unwrap_rejected() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -1519,6 +1528,7 @@ fn test_adversarial_pumpswap_sell_closing_wrong_account_rejected() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -1626,6 +1636,7 @@ fn test_adversarial_pumpswap_sell_insufficient_proceeds_to_cover_fee_rejected() 
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -1716,6 +1727,7 @@ fn test_adversarial_pump_sell_insufficient_proceeds_to_cover_fee_rejected() {
         expires_at: "2026-10-27T20:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -2046,6 +2058,7 @@ fn test_sell_candidate_favorable_price_movement_aligned_fee_passes_native_valida
         expires_at: "2026-10-28T22:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -2191,6 +2204,7 @@ fn test_valid_jupiter_candidate_passes_validation() {
         expires_at: "2026-10-28T22:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: vec![
             shared_types::swap::AddressLookupTableEntry {
                 key: alt_account.key.to_string(),
@@ -2305,6 +2319,7 @@ fn test_adversarial_jupiter_alt_privilege_escalation_system_program_writable_rej
         expires_at: "2026-10-28T22:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: vec![
             shared_types::swap::AddressLookupTableEntry {
                 key: alt_account.key.to_string(),
@@ -2420,6 +2435,7 @@ fn test_adversarial_jupiter_alt_privilege_escalation_target_mint_writable_reject
         expires_at: "2026-10-28T22:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: vec![
             shared_types::swap::AddressLookupTableEntry {
                 key: alt_account.key.to_string(),
@@ -2522,6 +2538,7 @@ fn test_adversarial_jupiter_unprovided_alt_rejected() {
             tx_byte_size: bytes.len(),
             quote_freshness_ms: 100,
         },
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(), // Intentionally missing ALT!
     };
 
@@ -2621,6 +2638,7 @@ fn test_adversarial_jupiter_instruction_altered_amount_in_rejected() {
             tx_byte_size: bytes.len(),
             quote_freshness_ms: 100,
         },
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -2723,6 +2741,7 @@ fn test_adversarial_jupiter_instruction_lower_minimum_output_rejected() {
             tx_byte_size: bytes.len(),
             quote_freshness_ms: 100,
         },
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -2818,6 +2837,7 @@ fn test_adversarial_jupiter_instruction_wrong_destination_ata_rejected() {
             tx_byte_size: bytes.len(),
             quote_freshness_ms: 100,
         },
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -2959,6 +2979,7 @@ fn test_valid_jupiter_shared_accounts_route_candidate_passes_validation() {
         expires_at: "2026-10-28T22:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: vec![
             shared_types::swap::AddressLookupTableEntry {
                 key: alt_account.key.to_string(),
@@ -3070,6 +3091,7 @@ fn test_adversarial_jupiter_shared_accounts_route_tampered_authority_rejected() 
             tx_byte_size: bytes.len(),
             quote_freshness_ms: 100,
         },
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -3172,6 +3194,7 @@ fn test_adversarial_jupiter_shared_accounts_route_tampered_dest_rejected() {
             tx_byte_size: bytes.len(),
             quote_freshness_ms: 100,
         },
+        order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
     };
 
@@ -3305,6 +3328,7 @@ fn test_adversarial_duplicate_jupiter_trade_instruction_rejected() {
         expires_at: "2026-10-28T22:02:00Z".to_string(),
         unsigned_tx_base64: b64,
         summary,
+        order_trigger_leg: None,
         address_lookup_tables: vec![
             shared_types::swap::AddressLookupTableEntry {
                 key: alt_account.key.to_string(),
@@ -3325,6 +3349,432 @@ fn test_adversarial_duplicate_jupiter_trade_instruction_rejected() {
             assert!(msg.contains("Duplicate trade instruction detected"), "Expected duplicate trade instruction error, got: {}", msg);
         }
         other => panic!("Expected DangerousInstruction for duplicate trade, got: {:?}", other),
+    }
+}
+
+#[test]
+fn test_adversarial_pumpswap_buy_wrong_destination_ata_rejected() {
+    let signer = pubkey!("CebN5WGQ4jvEPvsVU4EoHEpgzq1VV7AbicfhtW4xC9iM");
+    let mint = pubkey!("4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R");
+    let attacker = Pubkey::new_unique();
+    let treasury = CONFIGURED_PLATFORM_TREASURY;
+
+    let pool = PumpSwapPoolState {
+        pool_address: pubkey!("39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg"),
+        base_mint: mint,
+        quote_mint: pubkey!("So11111111111111111111111111111111111111112"),
+        base_account: pubkey!("9wFFyRfZBsuAha4YcKUcAf3WqHnRgcjCXaftiNVnVip"),
+        quote_account: pubkey!("GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ"),
+        coin_creator: pubkey!("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"),
+        is_mayhem_mode: false,
+        is_cashback_coin: false,
+        virtual_quote_reserves: 30_000_000_000,
+        creator_fee_bps: 0,
+    };
+
+    let fee_bps = FeeTier::Default.rate_bps();
+    let fee_lamports = shared_types::fee::compute_fee(1_000_000_000, fee_bps).unwrap();
+    let mut instructions = Vec::new();
+    instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(200_000));
+    instructions.push(ComputeBudgetInstruction::set_compute_unit_price(50_000));
+    instructions.push(system_instruction::transfer(&signer, &treasury, fee_lamports));
+    let mut buy_ixs = build_pumpswap_buy_instructions(
+        &pool,
+        &signer,
+        25_000_000,
+        1_000_000_000,
+        &spl_token::id(),
+        &spl_token::id(),
+    );
+
+    // Tamper with destination ATA in PumpSwap buy instruction (ix.accounts[5])
+    let swap_ix = buy_ixs.iter_mut().find(|ix| ix.program_id == protocol_pumpswap::addresses::PUMP_AMM_PROGRAM).unwrap();
+    swap_ix.accounts[5].pubkey = attacker;
+
+    instructions.extend(buy_ixs);
+
+    let msg = Message::try_compile(&signer, &instructions, &[], Hash::default()).unwrap();
+    let writable_accounts = extract_msg_writable_accounts(&msg);
+    let tx = VersionedTransaction {
+        signatures: vec![solana_sdk::signature::Signature::default()],
+        message: VersionedMessage::V0(msg),
+    };
+
+    let bytes = bincode::serialize(&tx).unwrap();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    let summary = SwapCandidateSummary {
+        instructions: Vec::new(),
+        program_ids: vec![protocol_pumpswap::addresses::PUMP_AMM_PROGRAM.to_string()],
+        writable_accounts,
+        signer_accounts: vec![signer.to_string()],
+        compute_unit_limit: 200_000,
+        priority_fee_micro_lamports: 50_000,
+        platform_fee_bps: fee_bps,
+        platform_fee_atomic: fee_lamports,
+        platform_fee_recipient: treasury.to_string(),
+        venue_fee_atomic: Some(25_000_000),
+        estimated_rent_lamports: 2_039_280,
+        total_sol_required_atomic: 1_000_000_000 + fee_lamports + 2_039_280,
+        tx_byte_size: bytes.len(),
+        quote_freshness_ms: 1_200,
+    };
+
+    let candidate = PreparedSwapCandidate {
+        candidate_id: "candidate_test_pumpswap_fake_dest".to_string(),
+        selected_route_source: "pumpswap".to_string(),
+        venue: "PumpSwap AMM".to_string(),
+        pool_address: Some(pool.pool_address.to_string()),
+        input_mint: WSOL_MINT_STR.to_string(),
+        output_mint: mint.to_string(),
+        input_amount_atomic: 1_000_000_000,
+        estimated_output_atomic: 27_000_000,
+        minimum_output_atomic: 25_000_000,
+        slippage_bps: 100,
+        recent_blockhash: Hash::default().to_string(),
+        last_valid_block_height: 310_000_150,
+        state_slot: 310_000_000,
+        created_at: "2026-10-27T20:00:00Z".to_string(),
+        expires_at: "2026-10-27T20:02:00Z".to_string(),
+        unsigned_tx_base64: b64,
+        summary,
+        order_trigger_leg: None,
+        address_lookup_tables: Vec::new(),
+    };
+
+    let fee_config = FeeConfig {
+        version: 1,
+        fee_wallet: treasury,
+        tier: FeeTier::Default,
+    };
+
+    let res = validate_swap_candidate(&candidate, &signer, &fee_config);
+    match res {
+        Err(ValidationError::DangerousInstruction(msg)) => {
+            assert!(msg.contains("destination token account"), "Expected destination ATA mismatch error, got: {}", msg);
+        }
+        other => panic!("Expected DangerousInstruction for wrong destination ATA, got: {:?}", other),
+    }
+}
+
+#[test]
+fn test_adversarial_pumpswap_buy_wrong_buyer_rejected() {
+    let signer = pubkey!("CebN5WGQ4jvEPvsVU4EoHEpgzq1VV7AbicfhtW4xC9iM");
+    let mint = pubkey!("4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R");
+    let attacker = Pubkey::new_unique();
+    let treasury = CONFIGURED_PLATFORM_TREASURY;
+
+    let pool = PumpSwapPoolState {
+        pool_address: pubkey!("39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg"),
+        base_mint: mint,
+        quote_mint: pubkey!("So11111111111111111111111111111111111111112"),
+        base_account: pubkey!("9wFFyRfZBsuAha4YcKUcAf3WqHnRgcjCXaftiNVnVip"),
+        quote_account: pubkey!("GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ"),
+        coin_creator: pubkey!("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"),
+        is_mayhem_mode: false,
+        is_cashback_coin: false,
+        virtual_quote_reserves: 30_000_000_000,
+        creator_fee_bps: 0,
+    };
+
+    let fee_bps = FeeTier::Default.rate_bps();
+    let fee_lamports = shared_types::fee::compute_fee(1_000_000_000, fee_bps).unwrap();
+    let mut instructions = Vec::new();
+    instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(200_000));
+    instructions.push(ComputeBudgetInstruction::set_compute_unit_price(50_000));
+    instructions.push(system_instruction::transfer(&signer, &treasury, fee_lamports));
+    let mut buy_ixs = build_pumpswap_buy_instructions(
+        &pool,
+        &signer,
+        25_000_000,
+        1_000_000_000,
+        &spl_token::id(),
+        &spl_token::id(),
+    );
+
+    // Tamper with buyer in PumpSwap buy instruction (ix.accounts[1])
+    let swap_ix = buy_ixs.iter_mut().find(|ix| ix.program_id == protocol_pumpswap::addresses::PUMP_AMM_PROGRAM).unwrap();
+    swap_ix.accounts[1].pubkey = attacker;
+    swap_ix.accounts[1].is_signer = false;
+
+    instructions.extend(buy_ixs);
+
+    let msg = Message::try_compile(&signer, &instructions, &[], Hash::default()).unwrap();
+    let writable_accounts = extract_msg_writable_accounts(&msg);
+    let tx = VersionedTransaction {
+        signatures: vec![solana_sdk::signature::Signature::default()],
+        message: VersionedMessage::V0(msg),
+    };
+
+    let bytes = bincode::serialize(&tx).unwrap();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    let summary = SwapCandidateSummary {
+        instructions: Vec::new(),
+        program_ids: vec![protocol_pumpswap::addresses::PUMP_AMM_PROGRAM.to_string()],
+        writable_accounts,
+        signer_accounts: vec![signer.to_string()],
+        compute_unit_limit: 200_000,
+        priority_fee_micro_lamports: 50_000,
+        platform_fee_bps: fee_bps,
+        platform_fee_atomic: fee_lamports,
+        platform_fee_recipient: treasury.to_string(),
+        venue_fee_atomic: Some(25_000_000),
+        estimated_rent_lamports: 2_039_280,
+        total_sol_required_atomic: 1_000_000_000 + fee_lamports + 2_039_280,
+        tx_byte_size: bytes.len(),
+        quote_freshness_ms: 1_200,
+    };
+
+    let candidate = PreparedSwapCandidate {
+        candidate_id: "candidate_test_pumpswap_fake_buyer".to_string(),
+        selected_route_source: "pumpswap".to_string(),
+        venue: "PumpSwap AMM".to_string(),
+        pool_address: Some(pool.pool_address.to_string()),
+        input_mint: WSOL_MINT_STR.to_string(),
+        output_mint: mint.to_string(),
+        input_amount_atomic: 1_000_000_000,
+        estimated_output_atomic: 27_000_000,
+        minimum_output_atomic: 25_000_000,
+        slippage_bps: 100,
+        recent_blockhash: Hash::default().to_string(),
+        last_valid_block_height: 310_000_150,
+        state_slot: 310_000_000,
+        created_at: "2026-10-27T20:00:00Z".to_string(),
+        expires_at: "2026-10-27T20:02:00Z".to_string(),
+        unsigned_tx_base64: b64,
+        summary,
+        order_trigger_leg: None,
+        address_lookup_tables: Vec::new(),
+    };
+
+    let fee_config = FeeConfig {
+        version: 1,
+        fee_wallet: treasury,
+        tier: FeeTier::Default,
+    };
+
+    let res = validate_swap_candidate(&candidate, &signer, &fee_config);
+    match res {
+        Err(ValidationError::SignerMismatch { expected, actual }) => {
+            assert_eq!(expected, signer);
+            assert_eq!(actual, attacker);
+        }
+        other => panic!("Expected SignerMismatch for wrong buyer, got: {:?}", other),
+    }
+}
+
+#[test]
+fn test_adversarial_pumpswap_buy_unwrap_before_trade_rejected() {
+    let signer = pubkey!("CebN5WGQ4jvEPvsVU4EoHEpgzq1VV7AbicfhtW4xC9iM");
+    let mint = pubkey!("4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R");
+    let treasury = CONFIGURED_PLATFORM_TREASURY;
+
+    let pool = PumpSwapPoolState {
+        pool_address: pubkey!("39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg"),
+        base_mint: mint,
+        quote_mint: pubkey!("So11111111111111111111111111111111111111112"),
+        base_account: pubkey!("9wFFyRfZBsuAha4YcKUcAf3WqHnRgcjCXaftiNVnVip"),
+        quote_account: pubkey!("GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ"),
+        coin_creator: pubkey!("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"),
+        is_mayhem_mode: false,
+        is_cashback_coin: false,
+        virtual_quote_reserves: 30_000_000_000,
+        creator_fee_bps: 0,
+    };
+
+    let fee_bps = FeeTier::Default.rate_bps();
+    let fee_lamports = shared_types::fee::compute_fee(1_000_000_000, fee_bps).unwrap();
+    let mut instructions = Vec::new();
+    instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(200_000));
+    instructions.push(ComputeBudgetInstruction::set_compute_unit_price(50_000));
+    instructions.push(system_instruction::transfer(&signer, &treasury, fee_lamports));
+
+    let mut buy_ixs = build_pumpswap_buy_instructions(
+        &pool,
+        &signer,
+        25_000_000,
+        1_000_000_000,
+        &spl_token::id(),
+        &spl_token::id(),
+    );
+
+    // Pop the close_account instruction from the end and insert it BEFORE the trade instruction
+    let close_ix = buy_ixs.pop().expect("close_account instruction exists");
+    assert_eq!(close_ix.data[0], 9, "Should be CloseAccount");
+    buy_ixs.insert(0, close_ix);
+
+    instructions.extend(buy_ixs);
+
+    let msg = Message::try_compile(&signer, &instructions, &[], Hash::default()).unwrap();
+    let writable_accounts = extract_msg_writable_accounts(&msg);
+    let tx = VersionedTransaction {
+        signatures: vec![solana_sdk::signature::Signature::default()],
+        message: VersionedMessage::V0(msg),
+    };
+
+    let bytes = bincode::serialize(&tx).unwrap();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    let summary = SwapCandidateSummary {
+        instructions: Vec::new(),
+        program_ids: vec![protocol_pumpswap::addresses::PUMP_AMM_PROGRAM.to_string()],
+        writable_accounts,
+        signer_accounts: vec![signer.to_string()],
+        compute_unit_limit: 200_000,
+        priority_fee_micro_lamports: 50_000,
+        platform_fee_bps: fee_bps,
+        platform_fee_atomic: fee_lamports,
+        platform_fee_recipient: treasury.to_string(),
+        venue_fee_atomic: Some(25_000_000),
+        estimated_rent_lamports: 2_039_280,
+        total_sol_required_atomic: 1_000_000_000 + fee_lamports + 2_039_280,
+        tx_byte_size: bytes.len(),
+        quote_freshness_ms: 1_200,
+    };
+
+    let candidate = PreparedSwapCandidate {
+        candidate_id: "candidate_test_pumpswap_early_unwrap".to_string(),
+        selected_route_source: "pumpswap".to_string(),
+        venue: "PumpSwap AMM".to_string(),
+        pool_address: Some(pool.pool_address.to_string()),
+        input_mint: WSOL_MINT_STR.to_string(),
+        output_mint: mint.to_string(),
+        input_amount_atomic: 1_000_000_000,
+        estimated_output_atomic: 27_000_000,
+        minimum_output_atomic: 25_000_000,
+        slippage_bps: 100,
+        recent_blockhash: Hash::default().to_string(),
+        last_valid_block_height: 310_000_150,
+        state_slot: 310_000_000,
+        created_at: "2026-10-27T20:00:00Z".to_string(),
+        expires_at: "2026-10-27T20:02:00Z".to_string(),
+        unsigned_tx_base64: b64,
+        summary,
+        order_trigger_leg: None,
+        address_lookup_tables: Vec::new(),
+    };
+
+    let fee_config = FeeConfig {
+        version: 1,
+        fee_wallet: treasury,
+        tier: FeeTier::Default,
+    };
+
+    let res = validate_swap_candidate(&candidate, &signer, &fee_config);
+    match res {
+        Err(ValidationError::InstructionOrderingViolation(msg)) => {
+            assert!(msg.contains("WSOL unwrap"), "Expected unwrap ordering violation, got: {}", msg);
+        }
+        other => panic!("Expected InstructionOrderingViolation for unwrap before trade, got: {:?}", other),
+    }
+}
+
+#[test]
+fn test_adversarial_pumpswap_buy_duplicate_wrapping_transfer_rejected() {
+    let signer = pubkey!("CebN5WGQ4jvEPvsVU4EoHEpgzq1VV7AbicfhtW4xC9iM");
+    let mint = pubkey!("4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R");
+    let treasury = CONFIGURED_PLATFORM_TREASURY;
+
+    let pool = PumpSwapPoolState {
+        pool_address: pubkey!("39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg"),
+        base_mint: mint,
+        quote_mint: pubkey!("So11111111111111111111111111111111111111112"),
+        base_account: pubkey!("9wFFyRfZBsuAha4YcKUcAf3WqHnRgcjCXaftiNVnVip"),
+        quote_account: pubkey!("GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ"),
+        coin_creator: pubkey!("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"),
+        is_mayhem_mode: false,
+        is_cashback_coin: false,
+        virtual_quote_reserves: 30_000_000_000,
+        creator_fee_bps: 0,
+    };
+
+    let fee_bps = FeeTier::Default.rate_bps();
+    let fee_lamports = shared_types::fee::compute_fee(1_000_000_000, fee_bps).unwrap();
+    let mut instructions = Vec::new();
+    instructions.push(ComputeBudgetInstruction::set_compute_unit_limit(200_000));
+    instructions.push(ComputeBudgetInstruction::set_compute_unit_price(50_000));
+    instructions.push(system_instruction::transfer(&signer, &treasury, fee_lamports));
+
+    let user_wsol_ata = spl_associated_token_account::get_associated_token_address_with_program_id(
+        &signer,
+        &pool.quote_mint,
+        &spl_token::id(),
+    );
+    // Add extra wrapping transfer
+    instructions.push(system_instruction::transfer(&signer, &user_wsol_ata, 500_000_000));
+
+    let buy_ixs = build_pumpswap_buy_instructions(
+        &pool,
+        &signer,
+        25_000_000,
+        500_000_000,
+        &spl_token::id(),
+        &spl_token::id(),
+    );
+    instructions.extend(buy_ixs);
+
+    let msg = Message::try_compile(&signer, &instructions, &[], Hash::default()).unwrap();
+    let writable_accounts = extract_msg_writable_accounts(&msg);
+    let tx = VersionedTransaction {
+        signatures: vec![solana_sdk::signature::Signature::default()],
+        message: VersionedMessage::V0(msg),
+    };
+
+    let bytes = bincode::serialize(&tx).unwrap();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    let summary = SwapCandidateSummary {
+        instructions: Vec::new(),
+        program_ids: vec![protocol_pumpswap::addresses::PUMP_AMM_PROGRAM.to_string()],
+        writable_accounts,
+        signer_accounts: vec![signer.to_string()],
+        compute_unit_limit: 200_000,
+        priority_fee_micro_lamports: 50_000,
+        platform_fee_bps: fee_bps,
+        platform_fee_atomic: fee_lamports,
+        platform_fee_recipient: treasury.to_string(),
+        venue_fee_atomic: Some(25_000_000),
+        estimated_rent_lamports: 2_039_280,
+        total_sol_required_atomic: 1_000_000_000 + fee_lamports + 2_039_280,
+        tx_byte_size: bytes.len(),
+        quote_freshness_ms: 1_200,
+    };
+
+    let candidate = PreparedSwapCandidate {
+        candidate_id: "candidate_test_pumpswap_dup_wrap".to_string(),
+        selected_route_source: "pumpswap".to_string(),
+        venue: "PumpSwap AMM".to_string(),
+        pool_address: Some(pool.pool_address.to_string()),
+        input_mint: WSOL_MINT_STR.to_string(),
+        output_mint: mint.to_string(),
+        input_amount_atomic: 1_000_000_000,
+        estimated_output_atomic: 27_000_000,
+        minimum_output_atomic: 25_000_000,
+        slippage_bps: 100,
+        recent_blockhash: Hash::default().to_string(),
+        last_valid_block_height: 310_000_150,
+        state_slot: 310_000_000,
+        created_at: "2026-10-27T20:00:00Z".to_string(),
+        expires_at: "2026-10-27T20:02:00Z".to_string(),
+        unsigned_tx_base64: b64,
+        summary,
+        order_trigger_leg: None,
+        address_lookup_tables: Vec::new(),
+    };
+
+    let fee_config = FeeConfig {
+        version: 1,
+        fee_wallet: treasury,
+        tier: FeeTier::Default,
+    };
+
+    let res = validate_swap_candidate(&candidate, &signer, &fee_config);
+    match res {
+        Err(ValidationError::DangerousInstruction(msg)) => {
+            assert!(msg.contains("Duplicate WSOL wrapping transfer"), "Expected duplicate wrapping error, got: {}", msg);
+        }
+        other => panic!("Expected DangerousInstruction for duplicate wrapping transfer, got: {:?}", other),
     }
 }
 

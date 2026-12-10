@@ -1,684 +1,51 @@
-import { useState, useEffect } from 'react';
-
-export const PUBLIC_SOLANA_RPC = 'https://mainnet.helius-rpc.com/?api-key=eda6e938-7c34-4332-bf0e-3722786de677';
-
-// Tauri IPC invoke wrapper with web fallback
-async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
-  if (isTauri) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    // Execute command directly via Tauri without catching and masking errors!
-    return await invoke<T>(cmd, args);
-  }
-
-  // Browser fallback: Refuse wallet creation/import outside native app; never offer simulated wallets in live path
-  if (cmd === 'list_local_wallets') {
-    return [] as T;
-  }
-  if (cmd === 'create_new_wallet') {
-    throw new Error('Wallet creation is refused outside the native desktop app. Encrypted keystores require the native runtime.');
-  }
-  if (cmd === 'import_wallet_private_key') {
-    throw new Error('Wallet import is refused outside the native desktop app. Encrypted keystores require the native runtime.');
-  }
-  if (cmd === 'get_wallet_balance') {
-    const pubkey = args?.pubkey as string;
-    const rpcUrl = (args?.rpc_url as string) || (args?.rpcUrl as string) || PUBLIC_SOLANA_RPC;
-    try {
-      const res = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'getBalance',
-          params: [pubkey],
-        }),
-      });
-      const data = await res.json();
-      const lamports = data?.result?.value || 0;
-      return (lamports / 1_000_000_000) as T;
-    } catch {
-      return 0.0 as T;
-    }
-  }
-  if (cmd === 'get_token_balance') {
-    const pubkey = args?.pubkey as string;
-    const mint = args?.mint as string;
-    const rpcUrl = (args?.rpc_url as string) || (args?.rpcUrl as string) || PUBLIC_SOLANA_RPC;
-    try {
-      const res = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'getTokenAccountsByOwner',
-          params: [pubkey, { mint }, { encoding: 'jsonParsed' }],
-        }),
-      });
-      const data = await res.json();
-      const accounts = data?.result?.value || [];
-      let totalAtomic = 0;
-      let decimals = 0;
-      let totalUi = 0;
-      for (const acc of accounts) {
-        const info = acc?.account?.data?.parsed?.info?.tokenAmount;
-        totalAtomic += parseInt(info?.amount || '0');
-        decimals = info?.decimals || 0;
-        totalUi += (info?.uiAmount ?? 0);
-      }
-      return {
-        mint,
-        amount_atomic: totalAtomic,
-        decimals,
-        ui_amount: totalUi,
-        ui_amount_string: totalUi.toString(),
-      } as T;
-    } catch {
-      return { mint, amount_atomic: 0, decimals: 0, ui_amount: 0, ui_amount_string: '0' } as T;
-    }
-  }
-  if (cmd === 'get_wallet_token_accounts') {
-    const pubkey = args?.pubkey as string;
-    const rpcUrl = (args?.rpc_url as string) || (args?.rpcUrl as string) || PUBLIC_SOLANA_RPC;
-    try {
-      const res = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'getTokenAccountsByOwner',
-          params: [pubkey, { programId: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' }, { encoding: 'jsonParsed' }],
-        }),
-      });
-      const data = await res.json();
-      const accounts = data?.result?.value || [];
-      const list = [];
-      for (const acc of accounts) {
-        const info = acc?.account?.data?.parsed?.info;
-        const mint = info?.mint;
-        const tAmt = info?.tokenAmount;
-        const atomic = parseInt(tAmt?.amount || '0');
-        if (atomic > 0 && mint) {
-          list.push({
-            mint,
-            amount_atomic: atomic,
-            decimals: tAmt?.decimals || 0,
-            ui_amount: tAmt?.uiAmount || 0,
-            ui_amount_string: (tAmt?.uiAmount || 0).toString(),
-          });
-        }
-      }
-      return list as T;
-    } catch {
-      return [] as T;
-    }
-  }
-  if (cmd === 'check_server_health') {
-    try {
-      const res = await fetch('http://localhost:8080/health');
-      return res.ok as T;
-    } catch {
-      return false as T;
-    }
-  }
-  if (cmd === 'request_trade_intent') {
-    const params = (args as any)?.params;
-    const side = (args as any)?.side || 'buy';
-    const serverUrl = (args as any)?.serverUrl || 'http://localhost:8080';
-    try {
-      const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/v1/intent/${side}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      if (res.ok) {
-        return (await res.json()) as T;
-      }
-      const errText = await res.text();
-      throw new Error(`Strategy server error (${res.status}): ${errText}`);
-    } catch (e: any) {
-      throw new Error(`Strategy server is unreachable at ${serverUrl}: ${e.message}`);
-    }
-  }
-  if (cmd === 'compare_routes_command') {
-    const params = (args as any)?.params;
-    const serverUrl = (args as any)?.serverUrl || 'http://localhost:8080';
-    try {
-      const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/v1/routes/compare`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      if (res.ok) {
-        return (await res.json()) as T;
-      }
-      const errText = await res.text();
-      throw new Error(`Route comparator error (${res.status}): ${errText}`);
-    } catch (e: any) {
-      throw new Error(`Strategy server route comparison unreachable at ${serverUrl}: ${e.message}`);
-    }
-  }
-  if (cmd === 'validate_intent_command') {
-    // Fail closed in browser mode: do not return a fabricated trade preview.
-    // Real transaction validation requires the native desktop environment with Rust validator.
-    throw new Error('Transaction validation is not available in browser mode. Native desktop environment is required to validate transactions.');
-  }
-  if (cmd === 'prepare_and_validate_swap_command') {
-    // Fail closed in browser mode: Unsigned swap preparation and native Rust validation require the desktop environment.
-    throw new Error('Swap transaction preparation and native validation is refused outside the desktop app. The native Rust validator and Solana RPC simulation require the desktop runtime.');
-  }
-  if (cmd === 'unlock_and_sign_intent') {
-    // Fail closed: Live on-chain transaction submission is not available yet.
-    throw new Error('Live trading is not available yet. No transaction was submitted.');
-  }
-  if (cmd === 'sign_and_submit_swap_candidate_command') {
-    throw new Error('Live swap transaction signing and submission is refused outside the native desktop app. Encrypted keystores and native signing require the Tauri desktop runtime.');
-  }
-  if (cmd === 'query_swap_status_command') {
-    throw new Error('Transaction confirmation status tracking requires the native desktop environment.');
-  }
-  throw new Error(`Command ${cmd} not implemented in fallback`);
-}
-
-
-
-interface TokenHolding {
-  mint: string;
-  symbol: string;
-  name: string;
-  imageUrl?: string;
-  amount: number;
-  decimals?: number;
-  rawAmountAtomic?: string;
-  avgBuyPriceSol: number;
-  avgBuyPriceUsd: number;
-  totalCostSol: number;
-}
-
-interface TokenBalanceSummary {
-  mint: string;
-  amount_atomic: number;
-  decimals: number;
-  ui_amount: number;
-  ui_amount_string: string;
-}
-
-interface CompletedOrder {
-  id: string;
-  time: string;
-  type: 'buy' | 'sell';
-  symbol: string;
-  mint: string;
-  amountSol: number;
-  amountTokens: number;
-  priceSol: number;
-  priceUsd: number;
-  signature: string;
-  realizedPnlUsd?: number;
-  realizedPnlPct?: number;
-  executionMs?: number;
-}
-
-interface TradeIntent {
-  api_version: number;
-  intent_id: string;
-  created_at: string;
-  expires_at: string;
-  last_valid_block_height: number;
-  wallet_pubkey: string;
-  side: 'buy' | 'sell';
-  mint: string;
-  route: any;
-  input_amount_atomic: number;
-  minimum_output_atomic: number;
-  slippage_bps: number;
-  fee: {
-    rate_bps: number;
-    basis: string;
-    recipient: string;
-    amount_atomic: number;
-  };
-  state_slot: number;
-  unsigned_tx_base64: string;
-}
-
-interface TradePreview {
-  intent_id: string;
-  side: 'buy' | 'sell';
-  mint: string;
-  route: any;
-  input_amount_atomic: number;
-  minimum_output_atomic: number;
-  slippage_bps: number;
-  platform_fee_atomic: number;
-  platform_fee_recipient: string;
-  compute_unit_limit: number;
-  priority_fee_micro_lamports: number;
-  total_sol_required: number;
-  instructions_count: number;
-  warnings: string[];
-}
-
-interface WalletSummary {
-  pubkey: string;
-  label: string;
-  is_default: boolean;
-}
-
-interface DexRouteOption {
-  dexId: string;
-  dexLabel: string;
-  pairAddress: string;
-  liquidityUsd: number;
-  priceUsd: number;
-  priceSol: number;
-  volume24h: number;
-  isPrimary: boolean;
-}
-
-export interface RouteFeeBreakdown {
-  venue_fee_bps?: number;
-  venue_fee_atomic?: number;
-  platform_fee_bps: number;
-  platform_fee_atomic: number;
-}
-
-export interface RouteQuoteItem {
-  source: string;
-  venue: string;
-  pool_address?: string;
-  input_mint: string;
-  output_mint: string;
-  input_amount_atomic: number;
-  gross_output_atomic?: number;
-  net_output_atomic?: number;
-  price_impact_pct?: number;
-  venue_fee_bps?: number;
-  platform_fee_atomic?: number;
-  fee_breakdown?: RouteFeeBreakdown;
-  state_slot?: number;
-  quoted_at_unix_ms: number;
-  status: string;
-  error?: string;
-  reason_unavailable?: string;
-}
-
-export interface DiscoveredPoolItem {
-  dex_id: string;
-  dex_label: string;
-  pool_address: string;
-  base_mint: string;
-  quote_mint: string;
-  liquidity_usd: number;
-  volume_24h_usd: number;
-  price_usd: number;
-  passes_dust_filter: boolean;
-  is_verified_on_chain?: boolean;
-}
-
-export interface RouteComparisonResponse {
-  side: 'buy' | 'sell';
-  mint: string;
-  input_mint: string;
-  output_mint: string;
-  input_amount_atomic: number;
-  platform_fee_bps: number;
-  best_route_index?: number | null;
-  runner_up_index?: number | null;
-  output_difference_atomic?: number | null;
-  recommendation_reason?: string | null;
-  routes: RouteQuoteItem[];
-  candidate_pools?: DiscoveredPoolItem[];
-  min_liquidity_threshold_usd: number;
-  min_volume_threshold_usd: number;
-  execution_enabled: boolean;
-  disclaimer: string;
-}
-
-export interface SwapAccountMetaSummary {
-  pubkey: string;
-  is_signer: boolean;
-  is_writable: boolean;
-  label?: string;
-}
-
-export interface SwapInstructionDetail {
-  program_id: string;
-  program_name: string;
-  accounts: SwapAccountMetaSummary[];
-  data_len: number;
-  description: string;
-}
-
-export interface SwapCandidateSummary {
-  instructions: SwapInstructionDetail[];
-  program_ids: string[];
-  writable_accounts: string[];
-  signer_accounts: string[];
-  compute_unit_limit: number;
-  priority_fee_micro_lamports: number;
-  platform_fee_bps: number;
-  platform_fee_atomic: number;
-  platform_fee_recipient: string;
-  venue_fee_atomic?: number;
-  estimated_rent_lamports: number;
-  total_sol_required_atomic: number;
-  tx_byte_size: number;
-  quote_freshness_ms: number;
-}
-
-export interface HumanReadableReviewSummary {
-  venue: string;
-  side: string;
-  input_display: string;
-  estimated_output_display: string;
-  minimum_output_display: string;
-  slippage_display: string;
-  platform_fee_display: string;
-  platform_fee_recipient_verified: boolean;
-  priority_fee_display: string;
-  rent_cost_display: string;
-  total_sol_estimated_display: string;
-  transaction_size_bytes: number;
-  quote_age_seconds: number;
-  authorization_status: string;
-}
-
-export interface SwapValidationResult {
-  is_valid: boolean;
-  is_simulated: boolean;
-  candidate_id: string;
-  validation_errors: string[];
-  validation_warnings: string[];
-  simulation_units_consumed?: number;
-  simulation_logs: string[];
-  candidate_summary?: SwapCandidateSummary;
-  review_summary: HumanReadableReviewSummary;
-  candidate?: any;
-}
-
-export type SwapExecutionStatus = 'prepared' | 'signed' | 'submitted' | 'confirmed' | 'failed' | 'expired' | 'unknown';
-
-export interface SwapSubmissionResult {
-  status: SwapExecutionStatus;
-  signature?: string;
-  slot?: number;
-  confirmations?: number;
-  error?: string;
-  logs?: string[];
-  explorer_url?: string;
-  blockhash_expired?: boolean;
-}
-
-
-export interface PrepareSwapRequest {
-  wallet_pubkey: string;
-  side: 'buy' | 'sell';
-  input_mint: string;
-  output_mint: string;
-  input_amount_atomic: number;
-  selected_route_source: string;
-  venue: string;
-  pool_address?: string;
-  slippage_bps: number;
-  expected_minimum_output_atomic: number;
-  quoted_at_unix_ms: number;
-  state_slot?: number;
-  fee_tier?: string;
-  priority_fee_micro_lamports?: number;
-}
-
-
-interface TokenItem {
-  symbol: string;
-  name: string;
-  mint: string;
-  decimals?: number;
-  priceSol: number;
-  priceUsd: number;
-  mcapUsd: number;
-  volume24h: number;
-  totalLiquidity: number;
-  change24h: number;
-  progress: number;
-  dexId: string;
-  pairAddress: string;
-  imageUrl?: string;
-  routes: DexRouteOption[];
-  poolCount: number;
-}
-
-
-// DEX display labels
-const DEX_LABELS: Record<string, string> = {
-  pump: 'Pump.fun',
-  pumpswap: 'PumpSwap',
-  raydium: 'Raydium',
-  meteora: 'Meteora',
-  orca: 'Orca',
-};
-
-// Dust filter thresholds
-const MIN_LIQUIDITY_USD = 2_000;
-const MIN_VOLUME_24H_USD = 500;
-
-// Top 10 Highest Volume Solana Tokens
-const TOP_10_MINTS = [
-  '9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump', // FARTCOIN
-  '6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN', // TRUMP
-  '2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv', // PENGU
-  'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263', // BONK
-  'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm', // WIF
-  '7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr', // POPCAT
-  'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', // JUP
-  '4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R', // RAY
-  'MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u', // ME
-  '2qEHjDLDLbuBgRYvsxhc5D6uDWAivNFZGan56P1tpump', // PNUT
-];
-
-const DEFAULT_TOKENS: TokenItem[] = [
-  {
-    symbol: 'FARTCOIN',
-    name: 'Fartcoin',
-    mint: '9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump',
-    priceSol: 0.001235,
-    priceUsd: 0.1235,
-    mcapUsd: 123_500_000,
-    volume24h: 18_400_000,
-    totalLiquidity: 2_200_000,
-    change24h: 1.25,
-    progress: 100,
-    dexId: 'raydium',
-    pairAddress: '9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump.png',
-    routes: [
-      { dexId: 'raydium', dexLabel: 'Raydium CPMM', pairAddress: '9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump_ray', liquidityUsd: 1_350_000, priceUsd: 0.1235, priceSol: 0.001235, volume24h: 11_400_000, isPrimary: true },
-      { dexId: 'meteora', dexLabel: 'Meteora DLMM', pairAddress: '9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump_met', liquidityUsd: 850_000, priceUsd: 0.1232, priceSol: 0.001232, volume24h: 7_000_000, isPrimary: false },
-    ],
-    poolCount: 2,
-  },
-  {
-    symbol: 'TRUMP',
-    name: 'OFFICIAL TRUMP',
-    mint: '6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN',
-    priceSol: 0.0165,
-    priceUsd: 1.65,
-    mcapUsd: 165_000_000,
-    volume24h: 14_200_000,
-    totalLiquidity: 1_500_000,
-    change24h: 0.79,
-    progress: 100,
-    dexId: 'raydium',
-    pairAddress: '6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN.png',
-    routes: [
-      { dexId: 'raydium', dexLabel: 'Raydium CLMM', pairAddress: '6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN_ray', liquidityUsd: 890_000, priceUsd: 1.65, priceSol: 0.0165, volume24h: 8_200_000, isPrimary: true },
-      { dexId: 'meteora', dexLabel: 'Meteora Dynamic', pairAddress: '6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN_met', liquidityUsd: 410_000, priceUsd: 1.648, priceSol: 0.01648, volume24h: 4_500_000, isPrimary: false },
-      { dexId: 'orca', dexLabel: 'Orca Whirlpool', pairAddress: '6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN_orc', liquidityUsd: 200_000, priceUsd: 1.651, priceSol: 0.01651, volume24h: 1_500_000, isPrimary: false },
-    ],
-    poolCount: 3,
-  },
-  {
-    symbol: 'PENGU',
-    name: 'Pudgy Penguins',
-    mint: '2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv',
-    priceSol: 0.000074,
-    priceUsd: 0.0074,
-    mcapUsd: 74_500_000,
-    volume24h: 11_800_000,
-    totalLiquidity: 1_850_000,
-    change24h: 0.92,
-    progress: 100,
-    dexId: 'raydium',
-    pairAddress: '2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv.png',
-    routes: [
-      { dexId: 'raydium', dexLabel: 'Raydium', pairAddress: '2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv_ray', liquidityUsd: 1_250_000, priceUsd: 0.0074, priceSol: 0.000074, volume24h: 8_800_000, isPrimary: true },
-      { dexId: 'meteora', dexLabel: 'Meteora DLMM', pairAddress: '2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv_met', liquidityUsd: 600_000, priceUsd: 0.00739, priceSol: 0.0000739, volume24h: 3_000_000, isPrimary: false },
-    ],
-    poolCount: 2,
-  },
-  {
-    symbol: 'BONK',
-    name: 'Bonk',
-    mint: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
-    decimals: 5,
-    priceSol: 0.00000003,
-    priceUsd: 0.00000301,
-    mcapUsd: 1_950_000_000,
-    volume24h: 9_600_000,
-    totalLiquidity: 12_400_000,
-    change24h: 1.68,
-    progress: 100,
-    dexId: 'raydium',
-    pairAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263.png',
-    routes: [
-      { dexId: 'raydium', dexLabel: 'Raydium AMM V4', pairAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263_ray', liquidityUsd: 7_800_000, priceUsd: 0.00000301, priceSol: 0.00000003, volume24h: 5_900_000, isPrimary: true },
-      { dexId: 'meteora', dexLabel: 'Meteora DLMM', pairAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263_met', liquidityUsd: 3_200_000, priceUsd: 0.00000300, priceSol: 0.00000003, volume24h: 2_500_000, isPrimary: false },
-      { dexId: 'orca', dexLabel: 'Orca Whirlpool', pairAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263_orc', liquidityUsd: 1_400_000, priceUsd: 0.00000302, priceSol: 0.00000003, volume24h: 1_200_000, isPrimary: false },
-    ],
-    poolCount: 3,
-  },
-  {
-    symbol: 'WIF',
-    name: 'dogwifhat',
-    mint: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
-    priceSol: 0.00177,
-    priceUsd: 0.1772,
-    mcapUsd: 177_000_000,
-    volume24h: 8_250_000,
-    totalLiquidity: 8_700_000,
-    change24h: -0.66,
-    progress: 100,
-    dexId: 'raydium',
-    pairAddress: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm.png',
-    routes: [{ dexId: 'raydium', dexLabel: 'Raydium', pairAddress: 'EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm', liquidityUsd: 8_700_000, priceUsd: 0.1772, priceSol: 0.00177, volume24h: 8_250_000, isPrimary: true }],
-    poolCount: 3,
-  },
-  {
-    symbol: 'POPCAT',
-    name: 'Popcat',
-    mint: '7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr',
-    priceSol: 0.000424,
-    priceUsd: 0.0424,
-    mcapUsd: 42_400_000,
-    volume24h: 6_500_000,
-    totalLiquidity: 4_300_000,
-    change24h: -1.28,
-    progress: 100,
-    dexId: 'raydium',
-    pairAddress: '7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr.png',
-    routes: [{ dexId: 'raydium', dexLabel: 'Raydium', pairAddress: '7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr', liquidityUsd: 4_300_000, priceUsd: 0.0424, priceSol: 0.000424, volume24h: 6_500_000, isPrimary: true }],
-    poolCount: 2,
-  },
-  {
-    symbol: 'JUP',
-    name: 'Jupiter',
-    mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
-    priceSol: 0.00283,
-    priceUsd: 0.2834,
-    mcapUsd: 380_000_000,
-    volume24h: 5_100_000,
-    totalLiquidity: 15_200_000,
-    change24h: 1.73,
-    progress: 100,
-    dexId: 'orca',
-    pairAddress: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN.png',
-    routes: [{ dexId: 'orca', dexLabel: 'Orca', pairAddress: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN', liquidityUsd: 15_200_000, priceUsd: 0.2834, priceSol: 0.00283, volume24h: 5_100_000, isPrimary: true }],
-    poolCount: 3,
-  },
-  {
-    symbol: 'RAY',
-    name: 'Raydium',
-    mint: '4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R',
-    priceSol: 0.0182,
-    priceUsd: 1.82,
-    mcapUsd: 480_000_000,
-    volume24h: 4_300_000,
-    totalLiquidity: 18_100_000,
-    change24h: 5.66,
-    progress: 100,
-    dexId: 'raydium',
-    pairAddress: '4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R.png',
-    routes: [{ dexId: 'raydium', dexLabel: 'Raydium', pairAddress: '4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R', liquidityUsd: 18_100_000, priceUsd: 1.82, priceSol: 0.0182, volume24h: 4_300_000, isPrimary: true }],
-    poolCount: 2,
-  },
-  {
-    symbol: 'ME',
-    name: 'Magic Eden',
-    mint: 'MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u',
-    priceSol: 0.00060,
-    priceUsd: 0.0602,
-    mcapUsd: 60_000_000,
-    volume24h: 3_750_000,
-    totalLiquidity: 3_100_000,
-    change24h: -1.43,
-    progress: 100,
-    dexId: 'meteora',
-    pairAddress: 'MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u.png',
-    routes: [{ dexId: 'meteora', dexLabel: 'Meteora', pairAddress: 'MEFNBXixkEbait3xn9bkm8WsJzXtVsaJEn4c8Sam21u', liquidityUsd: 3_100_000, priceUsd: 0.0602, priceSol: 0.00060, volume24h: 3_750_000, isPrimary: true }],
-    poolCount: 2,
-  },
-  {
-    symbol: 'PNUT',
-    name: 'Peanut the Squirrel',
-    mint: '2qEHjDLDLbuBgRYvsxhc5D6uDWAivNFZGan56P1tpump',
-    priceSol: 0.00041,
-    priceUsd: 0.0409,
-    mcapUsd: 41_000_000,
-    volume24h: 2_900_000,
-    totalLiquidity: 3_900_000,
-    change24h: 0.48,
-    progress: 100,
-    dexId: 'pump',
-    pairAddress: '2qEHjDLDLbuBgRYvsxhc5D6uDWAivNFZGan56P1tpump',
-    imageUrl: 'https://dd.dexscreener.com/ds-data/tokens/solana/2qEHjDLDLbuBgRYvsxhc5D6uDWAivNFZGan56P1tpump.png',
-    routes: [{ dexId: 'pump', dexLabel: 'Pump.fun', pairAddress: '2qEHjDLDLbuBgRYvsxhc5D6uDWAivNFZGan56P1tpump', liquidityUsd: 3_900_000, priceUsd: 0.0409, priceSol: 0.00041, volume24h: 2_900_000, isPrimary: true }],
-    poolCount: 2,
-  },
-];
-
-const DEMO_PAPER_WALLET: WalletSummary = {
-  pubkey: 'DemoPaperWallet11111111111111111111111111',
-  label: 'Demo Paper Wallet',
-  is_default: false,
-};
-
+﻿import { useState, useEffect } from 'react';
+import { tauriInvoke, PUBLIC_SOLANA_RPC } from './api/tauri';
+import { CreateOrderModal } from './components/CreateOrderModal';
+import { HistoryScreen } from './components/HistoryScreen';
+import { HomeScreen } from './components/HomeScreen';
+import { LocalSignModal, Mode2AuditModal } from './components/LimitSignAndAuditModals';
+import { OrdersScreen } from './components/OrdersScreen';
+import { ReceiveModal, SendModal } from './components/WalletModals';
+import {
+  formatTokenAmount,
+  formatExactTokenAmount,
+  formatSolAmount,
+  type LimitOrderMode,
+  type LimitOrderType,
+  type ServerAuthorizedConsent,
+  type LimitOrder,
+  type OrderSignatureRequest,
+  type LimitOrderAuditEntry,
+  type CreateLimitOrderRequest,
+  type TokenHolding,
+  type TokenBalanceSummary,
+  type CompletedOrder,
+  type TradeIntent,
+  type TradePreview,
+  type WalletSummary,
+  type DexRouteOption,
+  type RouteQuoteItem,
+  type RouteComparisonResponse,
+  type SwapValidationResult,
+  type SwapSubmissionResult,
+  type PrepareSwapRequest,
+  type TokenItem,
+} from './types/trading';
+import {
+  DEX_LABELS,
+  MIN_LIQUIDITY_USD,
+  MIN_VOLUME_24H_USD,
+  TOP_10_MINTS,
+  DEFAULT_TOKENS,
+  DEMO_PAPER_WALLET,
+} from './constants/tokens';
 export default function App() {
   // Live Token & Market State
   const [tokens, setTokens] = useState<TokenItem[]>(DEFAULT_TOKENS);
   const [selectedToken, setSelectedToken] = useState<TokenItem>(DEFAULT_TOKENS[0]);
   const [selectedRoute, setSelectedRoute] = useState<DexRouteOption | null>(DEFAULT_TOKENS[0]?.routes[0] || null);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [homeTrendingFilter, setHomeTrendingFilter] = useState<string>('');
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [solPriceUsd, setSolPriceUsd] = useState<number>(100.0);
   const [caCopied, setCaCopied] = useState<boolean>(false);
@@ -781,6 +148,8 @@ export default function App() {
     symbol: string;
     amountTokens: number;
     amountSol: number;
+    rawAmountAtomic?: string;
+    decimals?: number;
     signature: string;
     executionMs?: number;
   } | null>(null);
@@ -841,8 +210,8 @@ export default function App() {
     setOrderHistory([]);
   };
 
-  // Consumer Wallet Navigation: 'home' | 'trade' | 'history'
-  const [currentNav, setCurrentNav] = useState<'home' | 'trade' | 'history'>('home');
+  // Consumer Wallet Navigation: 'home' | 'trade' | 'orders' | 'history'
+  const [currentNav, setCurrentNav] = useState<'home' | 'trade' | 'orders' | 'history'>('home');
   const [homeTab, setHomeTab] = useState<'trades' | 'trending'>('trades');
   const [tradeViewMode, setTradeViewMode] = useState<'list' | 'detail'>('list');
 
@@ -856,6 +225,412 @@ export default function App() {
   const [sendError, setSendError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState<boolean>(false);
   const [sendSuccessMessage, setSendSuccessMessage] = useState<string | null>(null);
+
+  // Limit Orders & Execution Modes State (Phase 2)
+  const [limitOrders, setLimitOrders] = useState<LimitOrder[]>([]);
+  const [activeLimitModeTab, setActiveLimitModeTab] = useState<LimitOrderMode>('local_signing');
+  const [isHeartbeatActive, setIsHeartbeatActive] = useState<boolean>(true);
+  const [, setLastHeartbeatSuccess] = useState<number | null>(null);
+  const [pendingSignatureRequests, setPendingSignatureRequests] = useState<OrderSignatureRequest[]>([]);
+  const [showCreateOrderModal, setShowCreateOrderModal] = useState<boolean>(false);
+  const [showLocalSignModal, setShowLocalSignModal] = useState<boolean>(false);
+  const [selectedSignatureRequest, setSelectedSignatureRequest] = useState<OrderSignatureRequest | null>(null);
+  const [localSignPassword, setLocalSignPassword] = useState<string>('');
+  const [localSignError, setLocalSignError] = useState<string | null>(null);
+  const [isSigningLocally, setIsSigningLocally] = useState<boolean>(false);
+  const [, setLocalSignSuccessSig] = useState<string | null>(null);
+  const [showMode2AuditModal, setShowMode2AuditModal] = useState<boolean>(false);
+  const [mode2AuditLogs, setMode2AuditLogs] = useState<LimitOrderAuditEntry[]>([]);
+  const [, setMode2RevocationNotice] = useState<string | null>(null);
+  const [mode2DedicatedWallet, setMode2DedicatedWallet] = useState<string>('BwP3g3c3Z3vS77G3L3KqS3c3Z3vS77G3L3KqS3c3Z3vS');
+  const [mode2BalanceSol] = useState<number>(0.25);
+
+  // Limit Order Creation Form State
+  const [newOrderType, setNewOrderType] = useState<LimitOrderType>('limit_buy');
+  const [newOrderMode, setNewOrderMode] = useState<LimitOrderMode>('local_signing');
+  const [newOrderMint, setNewOrderMint] = useState<string>('9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump');
+  const [newOrderPool, setNewOrderPool] = useState<string>('6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P');
+  const [newOrderInputAmount, setNewOrderInputAmount] = useState<string>('0.1');
+  const [newOrderTargetPrice, setNewOrderTargetPrice] = useState<string>('0.00000085');
+  const [newOrderMinOutput, setNewOrderMinOutput] = useState<string>('115000');
+  const [newOrderTpPrice, setNewOrderTpPrice] = useState<string>('0.00000150');
+  const [newOrderTpMinOutput, setNewOrderTpMinOutput] = useState<string>('200000000');
+  const [newOrderSlTriggerPrice, setNewOrderSlTriggerPrice] = useState<string>('0.00000065');
+  const [newOrderSlFloorOutput, setNewOrderSlFloorOutput] = useState<string>('70000000');
+  const [newOrderSlippageBps, setNewOrderSlippageBps] = useState<number>(50);
+  const [newOrderExpiryHours, setNewOrderExpiryHours] = useState<number>(24);
+  const [newOrderConsentConfirmed, setNewOrderConsentConfirmed] = useState<boolean>(false);
+  const [newOrderError, setNewOrderError] = useState<string | null>(null);
+  const [isCreatingOrder, setIsCreatingOrder] = useState<boolean>(false);
+  const [ordersFilter, setOrdersFilter] = useState<'all' | 'open' | 'awaiting' | 'filled' | 'cancelled'>('all');
+  const [limitSignerUnlocked, setLimitSignerUnlocked] = useState<boolean>(false);
+  const [showLimitUnlockModal, setShowLimitUnlockModal] = useState<boolean>(false);
+  const [limitUnlockPassword, setLimitUnlockPassword] = useState<string>('');
+  const [limitUnlockError, setLimitUnlockError] = useState<string | null>(null);
+  const [isUnlockingLimitSigner, setIsUnlockingLimitSigner] = useState<boolean>(false);
+  const [limitOrdersError, setLimitOrdersError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLimitSignerUnlocked(false);
+    setLimitOrdersError(null);
+  }, [activeWallet?.pubkey]);
+
+  const handleUnlockLimitSigner = async () => {
+    if (!activeWallet) return;
+    if (!limitUnlockPassword.trim()) {
+      setLimitUnlockError('Keystore password is required to unlock limit-order signing');
+      return;
+    }
+    setIsUnlockingLimitSigner(true);
+    setLimitUnlockError(null);
+    try {
+      await tauriInvoke<boolean>('unlock_limit_order_signer_command', {
+        user_pubkey: activeWallet.pubkey,
+        userPubkey: activeWallet.pubkey,
+        password: limitUnlockPassword,
+      });
+      setLimitSignerUnlocked(true);
+      setLimitUnlockPassword('');
+      setLimitOrdersError(null);
+      setShowLimitUnlockModal(false);
+    } catch (err: any) {
+      setLimitUnlockError(err?.message || String(err) || 'Failed to unlock limit-order signer');
+    } finally {
+      setIsUnlockingLimitSigner(false);
+    }
+  };
+
+  const handleLockLimitSigner = async () => {
+    if (!activeWallet) return;
+    try {
+      await tauriInvoke<boolean>('lock_limit_order_signer_command', {
+        user_pubkey: activeWallet.pubkey,
+        userPubkey: activeWallet.pubkey,
+      });
+    } catch {
+      // Ignore lock errors on cleanup
+    } finally {
+      setLimitSignerUnlocked(false);
+      setIsHeartbeatActive(false);
+    }
+  };
+
+  // Mode 1 Client Heartbeat & Limit Order Polling Effect
+  useEffect(() => {
+    if (!activeWallet || !limitSignerUnlocked) return;
+
+    let isMounted = true;
+    const isLockedError = (err: unknown) =>
+      String((err as any)?.message || err || '')
+        .toLowerCase()
+        .includes('locked');
+
+    const fetchLimitData = async () => {
+      try {
+        await tauriInvoke('send_limit_order_heartbeat_command', {
+          user_pubkey: activeWallet.pubkey,
+          userPubkey: activeWallet.pubkey,
+        });
+        if (isMounted) {
+          setIsHeartbeatActive(true);
+          setLastHeartbeatSuccess(Date.now());
+        }
+      } catch (err: any) {
+        if (isMounted) {
+          setIsHeartbeatActive(false);
+          if (isLockedError(err)) {
+            setLimitSignerUnlocked(false);
+          }
+          setLimitOrdersError(err?.message || 'Limit-order heartbeat failed');
+        }
+      }
+
+      try {
+        const pending = await tauriInvoke<OrderSignatureRequest[]>('poll_pending_limit_signatures_command', {
+          user_pubkey: activeWallet.pubkey,
+          userPubkey: activeWallet.pubkey,
+        });
+        if (isMounted && Array.isArray(pending)) {
+          setPendingSignatureRequests(pending);
+        }
+      } catch (err: any) {
+        if (isMounted) {
+          if (isLockedError(err)) {
+            setLimitSignerUnlocked(false);
+          }
+          setLimitOrdersError(err?.message || 'Failed to poll pending signatures');
+        }
+      }
+
+      try {
+        const orders = await tauriInvoke<LimitOrder[]>('list_limit_orders_command', {
+          user_pubkey: activeWallet.pubkey,
+          userPubkey: activeWallet.pubkey,
+        });
+        if (isMounted && Array.isArray(orders)) {
+          setLimitOrders(orders);
+          setLimitOrdersError(null);
+        }
+      } catch (err: any) {
+        if (isMounted) {
+          if (isLockedError(err)) {
+            setLimitSignerUnlocked(false);
+          }
+          setLimitOrdersError(err?.message || 'Failed to load limit orders');
+        }
+      }
+    };
+
+    fetchLimitData();
+    const interval = setInterval(fetchLimitData, 8000);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, [activeWallet, limitSignerUnlocked]);
+
+  const handleCreateLimitOrder = async () => {
+    if (!activeWallet) {
+      setNewOrderError('Please select or create an active wallet first');
+      return;
+    }
+    setNewOrderError(null);
+    setIsCreatingOrder(true);
+
+    try {
+      const inputAmt = parseFloat(newOrderInputAmount);
+      if (isNaN(inputAmt) || inputAmt <= 0) {
+        throw new Error('Please enter a valid input amount');
+      }
+
+      const isBuy = newOrderType === 'limit_buy';
+      const inputAmountAtomic = isBuy ? Math.floor(inputAmt * 1_000_000_000) : Math.floor(inputAmt * 1_000_000);
+      const minOutput = parseFloat(newOrderMinOutput || '0');
+      const minOutputAtomic = isBuy ? Math.floor(minOutput * 1_000_000) : Math.floor(minOutput * 1_000_000_000);
+
+      let slTriggerFp: number | undefined;
+      let slFloorAtomic: number | undefined;
+      if (newOrderType === 'stop_loss' || newOrderType === 'oco_exit') {
+        const slPrice = parseFloat(newOrderSlTriggerPrice);
+        const slFloor = parseFloat(newOrderSlFloorOutput);
+        if (isNaN(slPrice) || slPrice <= 0) {
+          throw new Error('Stop-loss trigger price is required');
+        }
+        if (isNaN(slFloor) || slFloor <= 0) {
+          throw new Error('Stop-loss execution protection floor is required (independent of trigger price)');
+        }
+        slTriggerFp = Math.floor(slPrice * 1_000_000_000);
+        slFloorAtomic = Math.floor(slFloor);
+      }
+
+      let tpTriggerFp: number | undefined;
+      let tpMinOutputAtomic: number | undefined;
+      if (newOrderType === 'take_profit' || newOrderType === 'oco_exit') {
+        const tpPrice = parseFloat(newOrderTpPrice);
+        const tpOut = parseFloat(newOrderTpMinOutput);
+        if (isNaN(tpPrice) || tpPrice <= 0) {
+          throw new Error('Take-profit trigger price is required');
+        }
+        tpTriggerFp = Math.floor(tpPrice * 1_000_000_000);
+        tpMinOutputAtomic = isNaN(tpOut) ? undefined : Math.floor(tpOut);
+      }
+
+      let targetPriceFp: number | undefined;
+      if (newOrderType === 'limit_buy' || newOrderType === 'limit_sell') {
+        const tgtPrice = parseFloat(newOrderTargetPrice);
+        if (isNaN(tgtPrice) || tgtPrice <= 0) {
+          throw new Error('Limit trigger price is required');
+        }
+        targetPriceFp = Math.floor(tgtPrice * 1_000_000_000);
+      }
+
+      let consent: ServerAuthorizedConsent | undefined;
+      if (newOrderMode === 'server_authorized') {
+        if (!newOrderConsentConfirmed) {
+          throw new Error('You must explicitly confirm server-side signing consent for Mode 2');
+        }
+        consent = {
+          user_pubkey: activeWallet.pubkey,
+          dedicated_wallet_pubkey: mode2DedicatedWallet,
+          allowed_order_id: 0,
+          max_input_spend_atomic: inputAmountAtomic,
+          min_output_atomic: minOutputAtomic,
+          allowed_pool: newOrderPool,
+          allowed_program: 'auto',
+          allowed_provider: 'auto',
+          side: isBuy ? 'buy' : 'sell',
+          expiry_timestamp: Math.floor(Date.now() / 1000) + newOrderExpiryHours * 3600,
+          consent_token: `consent_${Date.now()}_${activeWallet.pubkey.slice(0, 8)}`,
+          revoked: false,
+          created_at: Math.floor(Date.now() / 1000),
+        };
+      }
+
+      const req: CreateLimitOrderRequest = {
+        user_pubkey: activeWallet.pubkey,
+        authorized_signer_pubkey: newOrderMode === 'server_authorized' ? mode2DedicatedWallet : undefined,
+        execution_mode: newOrderMode,
+        execution_provider: 'auto',
+        order_type: newOrderType,
+        pool_address: newOrderPool,
+        base_mint: newOrderMint,
+        quote_mint: 'So11111111111111111111111111111111111111112',
+        input_amount_atomic: inputAmountAtomic,
+        target_price_fp: targetPriceFp,
+        minimum_output_atomic: minOutputAtomic,
+        tp_trigger_price_fp: tpTriggerFp,
+        tp_min_output_atomic: tpMinOutputAtomic,
+        sl_trigger_price_fp: slTriggerFp,
+        sl_execution_floor_atomic: slFloorAtomic,
+        slippage_bps: newOrderSlippageBps,
+        expiry_seconds: newOrderExpiryHours * 3600,
+        consent,
+      };
+
+      const created = await tauriInvoke<LimitOrder>('create_limit_order_command', { req });
+      setLimitOrders((prev) => [created, ...prev]);
+      setShowCreateOrderModal(false);
+    } catch (err: any) {
+      setNewOrderError(err.message || 'Failed to create limit order');
+    } finally {
+      setIsCreatingOrder(false);
+    }
+  };
+
+  const handleCancelLimitOrder = async (orderId: number) => {
+    if (!activeWallet) return;
+    try {
+      const updated = await tauriInvoke<LimitOrder>('cancel_limit_order_command', {
+        order_id: orderId,
+        orderId: orderId,
+        user_pubkey: activeWallet.pubkey,
+        userPubkey: activeWallet.pubkey,
+      });
+      setLimitOrders((prev) =>
+        prev.map((o) => (o.order_id === orderId ? updated : o))
+      );
+    } catch (err: any) {
+      alert(`Cancellation failed: ${err.message}`);
+    }
+  };
+
+  const handleOpenLocalSignModal = (req: OrderSignatureRequest) => {
+    setSelectedSignatureRequest(req);
+    setLocalSignPassword('');
+    setLocalSignError(null);
+    setLocalSignSuccessSig(null);
+    setShowLocalSignModal(true);
+  };
+
+  const handleConfirmLocalSign = async () => {
+    if (!selectedSignatureRequest || !activeWallet) return;
+    if (!localSignPassword.trim()) {
+      setLocalSignError('Password is required to unlock your encrypted local keystore');
+      return;
+    }
+    setLocalSignError(null);
+    setIsSigningLocally(true);
+
+    try {
+      const matchingOrder = limitOrders.find(
+        (o) => o.order_id === selectedSignatureRequest.order_id
+      );
+      if (!matchingOrder) {
+        throw new Error(`Order #${selectedSignatureRequest.order_id} not found in state`);
+      }
+
+      const res = await tauriInvoke<any>('sign_and_submit_limit_order_locally_command', {
+        order: matchingOrder,
+        candidate: selectedSignatureRequest.candidate,
+        password: localSignPassword,
+        cluster_safety_confirmed: true,
+        clusterSafetyConfirmed: true,
+      });
+
+      if (res.status === 'confirmed' || res.signature) {
+        setLocalSignSuccessSig(res.signature || 'SUCCESS');
+        setLimitOrders((prev) =>
+          prev.map((o) =>
+            o.order_id === matchingOrder.order_id
+              ? { ...o, status: 'confirmed', signature: res.signature }
+              : o
+          )
+        );
+        setPendingSignatureRequests((prev) =>
+          prev.filter((r) => r.order_id !== matchingOrder.order_id)
+        );
+        setShowLocalSignModal(false);
+      } else {
+        throw new Error(res.error || 'Execution did not confirm');
+      }
+    } catch (err: any) {
+      setLocalSignError(err.message || 'Local signing / execution failed');
+    } finally {
+      setIsSigningLocally(false);
+    }
+  };
+
+  const handleRevokeMode2Authority = async () => {
+    if (!activeWallet) return;
+    if (!window.confirm('Emergency Kill-Switch: Revoke all server-authorized signing permissions immediately? All Mode 2 orders will be blocked.')) {
+      return;
+    }
+    try {
+      await tauriInvoke('revoke_mode2_authority_command', {
+        identifier: activeWallet.pubkey,
+        user_pubkey: activeWallet.pubkey,
+        userPubkey: activeWallet.pubkey,
+        reason: 'Emergency Kill-Switch triggered by user',
+      });
+      setMode2RevocationNotice('Authority successfully revoked. All Mode 2 signatures blocked.');
+      handleFetchMode2Audit();
+    } catch (err: any) {
+      alert(`Revocation failed: ${err.message}`);
+    }
+  };
+
+  const handleFetchMode2Audit = async () => {
+    if (!activeWallet) return;
+    try {
+      const targetWallet = mode2DedicatedWallet || activeWallet.pubkey;
+      const logs = await tauriInvoke<LimitOrderAuditEntry[]>('get_mode2_audit_log_command', {
+        wallet_pubkey: targetWallet,
+        walletPubkey: targetWallet,
+        user_pubkey: activeWallet.pubkey,
+        userPubkey: activeWallet.pubkey,
+      });
+      setMode2AuditLogs(logs || []);
+      setShowMode2AuditModal(true);
+    } catch (err: any) {
+      alert(`Could not fetch audit log: ${err.message}`);
+    }
+  };
+
+  const [isProvisioningMode2, setIsProvisioningMode2] = useState<boolean>(false);
+
+  const handleProvisionMode2Wallet = async () => {
+    if (!activeWallet) return;
+    setIsProvisioningMode2(true);
+    try {
+      const res = await tauriInvoke<{ dedicated_wallet_pubkey: string }>(
+        'provision_mode2_dedicated_wallet_command',
+        {
+          owner_pubkey: activeWallet.pubkey,
+          ownerPubkey: activeWallet.pubkey,
+        }
+      );
+      if (res && res.dedicated_wallet_pubkey) {
+        setMode2DedicatedWallet(res.dedicated_wallet_pubkey);
+        alert(
+          `Dedicated Sub-Wallet Provisioned!\n\nAddress: ${res.dedicated_wallet_pubkey}\n\nSecurity Reminder: Fund this address ONLY with the amount needed for your active limit orders.`
+        );
+      }
+    } catch (err: any) {
+      alert(`Provisioning failed: ${err.message || err}`);
+    } finally {
+      setIsProvisioningMode2(false);
+    }
+  };
 
   // Load Holdings & Order History for active wallet (isolated between Live and Demo modes)
   useEffect(() => {
@@ -1032,10 +807,12 @@ export default function App() {
         const updatedHoldings: TokenHolding[] = [];
 
         for (const acc of tokenAccounts) {
-          if (acc.ui_amount <= 0) continue;
+          if (acc.amount_atomic <= 0 && acc.ui_amount <= 0) continue;
 
           const existing = prev.find((h) => h.mint === acc.mint);
-          const meta = tokens.find((t) => t.mint === acc.mint) || DEFAULT_TOKENS.find((t) => t.mint === acc.mint);
+          const meta = (selectedToken?.mint === acc.mint ? selectedToken : null)
+            || tokens.find((t) => t.mint === acc.mint)
+            || DEFAULT_TOKENS.find((t) => t.mint === acc.mint);
 
           let avgSol = existing?.avgBuyPriceSol || meta?.priceSol || 0;
           let avgUsd = existing?.avgBuyPriceUsd || meta?.priceUsd || 0;
@@ -1054,9 +831,9 @@ export default function App() {
 
           updatedHoldings.push({
             mint: acc.mint,
-            symbol: meta?.symbol || (acc.mint === 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' ? 'BONK' : acc.mint.slice(0, 4) + '...'),
-            name: meta?.name || meta?.symbol || 'SPL Token',
-            imageUrl: meta?.imageUrl || `https://dd.dexscreener.com/ds-data/tokens/solana/${acc.mint}.png`,
+            symbol: existing?.symbol || meta?.symbol || (acc.mint === 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' ? 'BONK' : acc.mint.slice(0, 4) + '...'),
+            name: existing?.name || meta?.name || meta?.symbol || 'SPL Token',
+            imageUrl: existing?.imageUrl || meta?.imageUrl || `https://dd.dexscreener.com/ds-data/tokens/solana/${acc.mint}.png`,
             amount: acc.ui_amount,
             decimals: acc.decimals,
             rawAmountAtomic: acc.amount_atomic.toString(),
@@ -1091,7 +868,7 @@ export default function App() {
 
       setHoldings((prev) => {
         const existingIdx = prev.findIndex((h) => h.mint === mint);
-        if (bal.ui_amount <= 0) {
+        if (bal.amount_atomic <= 0 && bal.ui_amount <= 0) {
           if (existingIdx >= 0) {
             const next = prev.filter((h) => h.mint !== mint);
             try { localStorage.setItem(`axiom_live_holdings_${pubkey}`, JSON.stringify(next)); } catch { }
@@ -1100,7 +877,9 @@ export default function App() {
           return prev;
         }
 
-        const meta = tokens.find((t) => t.mint === mint) || DEFAULT_TOKENS.find((t) => t.mint === mint);
+        const meta = (selectedToken?.mint === mint ? selectedToken : null)
+          || tokens.find((t) => t.mint === mint)
+          || DEFAULT_TOKENS.find((t) => t.mint === mint);
         const existing = existingIdx >= 0 ? prev[existingIdx] : null;
 
         const updatedItem: TokenHolding = {
@@ -1195,7 +974,7 @@ export default function App() {
     setSelectedRoute(primary);
   };
 
-  // 4. Fetch Live Tokens (DexScreener API) — Search by coin name, ticker, or CA
+  // 4. Fetch Live Tokens (DexScreener API) â€” Search by coin name, ticker, or CA
   const fetchLiveTokens = async (query: string) => {
     const q = query.trim();
     if (!q) {
@@ -1638,11 +1417,14 @@ export default function App() {
         });
 
         setShowPreviewModal(false);
+        const buyDec = selectedToken.decimals ?? 6;
         setTradeSuccessModal({
           type: 'buy',
           symbol: selectedToken.symbol,
           amountTokens: outTokens,
           amountSol: numAmount,
+          rawAmountAtomic: Math.floor(outTokens * Math.pow(10, buyDec)).toString(),
+          decimals: buyDec,
           signature: demoSig,
           executionMs: demoSpeed,
         });
@@ -1717,11 +1499,14 @@ export default function App() {
         });
 
         setShowPreviewModal(false);
+        const sellDec = selectedToken.decimals ?? heldItem?.decimals ?? 6;
         setTradeSuccessModal({
           type: 'sell',
           symbol: selectedToken.symbol,
           amountTokens: tokensSold,
           amountSol: receivedSol,
+          rawAmountAtomic: Math.floor(tokensSold * Math.pow(10, sellDec)).toString(),
+          decimals: sellDec,
           signature: demoSig,
           executionMs: demoSpeed,
         });
@@ -1891,7 +1676,7 @@ export default function App() {
       setLiveSwapStage('Unlocking encrypted keystore & signing transaction message...');
       const rpcEndpoint = clientRpcEndpoint;
 
-      setLiveSwapStage('Submitting transaction with preflight simulation & tracking confirmation...');
+      setLiveSwapStage('Submitting signed transaction to server for fee validation & broadcast...');
       const result = await tauriInvoke<SwapSubmissionResult>('sign_and_submit_swap_candidate_command', {
         candidate: swapValidationResult.candidate,
         expected_signer: activeWallet.pubkey,
@@ -1901,6 +1686,8 @@ export default function App() {
         clusterSafetyConfirmed: clusterSafetyConfirmed,
         fee_tier: effectiveCustomRpcActive ? 'UserRpc' : 'Default',
         feeTier: effectiveCustomRpcActive ? 'UserRpc' : 'Default',
+        server_url: 'http://localhost:8080',
+        serverUrl: 'http://localhost:8080',
         rpc_url: rpcEndpoint,
         rpcUrl: rpcEndpoint,
       });
@@ -1909,20 +1696,46 @@ export default function App() {
 
       if (result.status === 'confirmed') {
         const elapsedMs = Math.round(performance.now() - liveStartTime);
-        // Only update on-chain balance and add to completed orders on confirmed success!
-        await updateWalletBalance(activeWallet.pubkey);
-        if (selectedToken?.mint) {
-          await syncSelectedTokenBalance(activeWallet.pubkey, selectedToken.mint);
-        }
         const outDecimals = selectedToken.mint === 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' ? 5 : (selectedToken.decimals ?? 6);
+        const boughtTokens = activeTab === 'buy' ? (swapValidationResult.candidate.minimum_output_atomic / Math.pow(10, outDecimals)) : parseFloat(amount);
+        const spentSol = activeTab === 'buy' ? parseFloat(amount) : (swapValidationResult.candidate.minimum_output_atomic / 1e9);
+
+        // Optimistically record new token holding so user immediately sees tokens in their wallet
+        if (activeTab === 'buy') {
+          setHoldings((prev) => {
+            const existingIdx = prev.findIndex((h) => h.mint === selectedToken.mint);
+            const existing = existingIdx >= 0 ? prev[existingIdx] : null;
+            const newAmount = (existing?.amount || 0) + boughtTokens;
+            const newCost = (existing?.totalCostSol || 0) + spentSol;
+            const newAvgSol = newCost / (newAmount > 0 ? newAmount : 1);
+            const updatedItem: TokenHolding = {
+              mint: selectedToken.mint,
+              symbol: selectedToken.symbol,
+              name: selectedToken.name,
+              imageUrl: selectedToken.imageUrl,
+              amount: newAmount,
+              decimals: outDecimals,
+              rawAmountAtomic: (BigInt(existing?.rawAmountAtomic || '0') + BigInt(swapValidationResult.candidate.minimum_output_atomic)).toString(),
+              avgBuyPriceSol: newAvgSol,
+              avgBuyPriceUsd: newAvgSol * solPriceUsd,
+              totalCostSol: newCost,
+            };
+            const next = existingIdx >= 0 ? prev.map((h, i) => (i === existingIdx ? updatedItem : h)) : [...prev, updatedItem];
+            try { localStorage.setItem(`axiom_live_holdings_${activeWallet.pubkey}`, JSON.stringify(next)); } catch { }
+            return next;
+          });
+        }
+
         const newOrder: CompletedOrder = {
           id: result.signature || `live_${Date.now()}`,
           time: new Date().toLocaleTimeString(),
           type: activeTab,
           symbol: selectedToken.symbol,
           mint: selectedToken.mint,
-          amountSol: activeTab === 'buy' ? parseFloat(amount) : (swapValidationResult.candidate.minimum_output_atomic / 1e9),
-          amountTokens: activeTab === 'buy' ? (swapValidationResult.candidate.minimum_output_atomic / Math.pow(10, outDecimals)) : parseFloat(amount),
+          amountSol: spentSol,
+          amountTokens: boughtTokens,
+          rawAmountAtomic: activeTab === 'buy' ? swapValidationResult.candidate.minimum_output_atomic.toString() : (parseFloat(amount) * Math.pow(10, outDecimals)).toString(),
+          decimals: outDecimals,
           priceSol: selectedToken.priceSol,
           priceUsd: selectedToken.priceUsd,
           signature: result.signature || '',
@@ -1940,9 +1753,17 @@ export default function App() {
           symbol: selectedToken.symbol,
           amountTokens: newOrder.amountTokens,
           amountSol: newOrder.amountSol,
+          rawAmountAtomic: newOrder.rawAmountAtomic,
+          decimals: newOrder.decimals,
           signature: result.signature || '',
           executionMs: elapsedMs,
         });
+
+        // Sync with verified on-chain confirmed state from RPC
+        await updateWalletBalance(activeWallet.pubkey);
+        if (selectedToken?.mint) {
+          await syncSelectedTokenBalance(activeWallet.pubkey, selectedToken.mint);
+        }
       }
 
     } catch (e: any) {
@@ -2065,7 +1886,9 @@ export default function App() {
 
       // If user selected DEMO mode: isolated paper trading preview (no real keystore or RPC broadcast)
       if (isDemoMode) {
-        const estMinOut = activeTab === 'buy' ? Math.floor(estimatedTokensOut * 1e6) : Math.floor(netSolFromSell * 1e9);
+        const heldForToken = holdings.find((h) => h.mint === selectedToken.mint);
+        const tokenDec = selectedToken.decimals ?? heldForToken?.decimals ?? 6;
+        const estMinOut = activeTab === 'buy' ? Math.floor(estimatedTokensOut * Math.pow(10, tokenDec)) : Math.floor(netSolFromSell * 1e9);
         const demoPreviewId = 'demo_intent_' + Date.now();
         const demoPreview: TradePreview = {
           intent_id: demoPreviewId,
@@ -2192,388 +2015,16 @@ export default function App() {
     };
     handleSelectToken(tok);
     setActiveTab('sell');
-    const heldAmt = holding.amount >= 1 ? Math.floor(holding.amount) : holding.amount;
-    setAmount(heldAmt > 0 ? heldAmt.toString() : '0');
+    setAmount(holding.amount > 0 ? holding.amount.toString() : '0');
     setTradeViewMode('detail');
     setCurrentNav('trade');
   };
 
   const handleSendHolding = (holding: TokenHolding) => {
     setSendAsset(holding.mint);
-    const heldAmt = holding.amount >= 1 ? Math.floor(holding.amount) : holding.amount;
-    setSendAmount(heldAmt > 0 ? heldAmt.toString() : '0');
+    setSendAmount(holding.amount > 0 ? holding.amount.toString() : '0');
     setShowSendModal(true);
   };
-
-  const renderHomeScreen = () => (
-    <div>
-      {/* Total Assets Card */}
-      <div className="total-assets-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-          <div className="total-assets-label" style={{ letterSpacing: '0.5px' }}>
-            {isDemoMode ? 'ESTIMATED TOTAL NET WORTH (DEMO PAPER)' : 'ESTIMATED TOTAL NET WORTH (LIVE RPC)'}
-          </div>
-          {isDemoMode ? (
-            <button
-              onClick={handleAirdropTestSol}
-              style={{
-                padding: '3px 8px',
-                borderRadius: '10px',
-                background: 'rgba(168, 85, 247, 0.15)',
-                color: '#c084fc',
-                border: '1px solid rgba(168, 85, 247, 0.3)',
-                fontSize: '10px',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-              title="Claim +2.0 Demo SOL paper balance"
-            >
-              🧪 +2.0 Demo SOL Faucet
-            </button>
-          ) : (
-            <button
-              onClick={() => activeWallet && updateWalletBalance(activeWallet.pubkey)}
-              disabled={isRefreshingBalance}
-              style={{
-                padding: '3px 8px',
-                borderRadius: '10px',
-                background: 'rgba(0, 240, 160, 0.12)',
-                color: 'var(--accent-green)',
-                border: '1px solid rgba(0, 240, 160, 0.3)',
-                fontSize: '10px',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-              title="Refresh on-chain balance via Solana RPC"
-            >
-              {isRefreshingBalance ? '🔄 Refreshing...' : '🔄 Refresh Balance'}
-            </button>
-          )}
-        </div>
-        <div className="total-assets-fiat" style={{ marginBottom: '8px' }}>
-          ${(isDemoMode ? totalPortfolioUsd : liquidSolUsd).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-        </div>
-
-        {/* Dual Breakdown Card: Liquid Cash vs Token Assets */}
-        <div style={{
-          background: 'rgba(0, 0, 0, 0.28)',
-          borderRadius: '10px',
-          padding: '8px 12px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          border: '1px solid rgba(255, 255, 255, 0.06)'
-        }}>
-          <div>
-            <div style={{ fontSize: '10px', color: 'var(--text-dim)', textTransform: 'uppercase', fontWeight: 600 }}>
-              {isDemoMode ? 'Demo Liquid Paper Cash' : 'Available On-Chain SOL'}
-            </div>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--accent-green)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span>◎ {walletBalance.toFixed(4)} SOL</span>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 400 }}>(${liquidSolUsd.toFixed(2)})</span>
-            </div>
-          </div>
-          <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: '10px', color: 'var(--text-dim)', textTransform: 'uppercase', fontWeight: 600 }}>
-              {isDemoMode ? `Paper Positions (${holdings.length})` : 'Token Positions'}
-            </div>
-            <div style={{ fontSize: '13px', fontWeight: 700, color: isDemoMode ? 'var(--accent-cyan)' : 'var(--text-dim)' }}>
-              {isDemoMode ? `$${totalTokensUsd.toFixed(2)}` : 'Unavailable (Unindexed)'}
-            </div>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', fontSize: '10px', color: 'var(--text-dim)' }}>
-          <span>1 SOL = ${solPriceUsd.toFixed(2)}</span>
-          <span className={`pnl-trend-pill ${solChange24h >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '10px', padding: '2px 6px' }}>
-            {solChange24h >= 0 ? '▲ +' : '▼ '}{solChange24h.toFixed(1)}% 24h
-          </span>
-        </div>
-      </div>
-
-      {/* Home Action Buttons (Send, Receive, Trade) */}
-      <div className="home-action-row">
-        <button className="home-action-item" onClick={() => { setSendAsset('SOL'); setShowSendModal(true); }}>
-          <div className="home-action-circle">↑</div>
-          <span className="home-action-label">Send</span>
-        </button>
-        <button className="home-action-item" onClick={() => setShowReceiveModal(true)}>
-          <div className="home-action-circle">↓</div>
-          <span className="home-action-label">Receive</span>
-        </button>
-        <button className="home-action-item" onClick={() => { setTradeViewMode('list'); setCurrentNav('trade'); }}>
-          <div className="home-action-circle trade-circle">⇄</div>
-          <span className="home-action-label" style={{ color: 'var(--accent-green)' }}>Trade</span>
-        </button>
-      </div>
-
-      {/* Horizontal Menu: Trades | Trending */}
-      <div className="home-nav-tabs">
-        <button
-          className={`home-nav-tab ${homeTab === 'trades' ? 'active' : ''}`}
-          onClick={() => setHomeTab('trades')}
-        >
-          {isDemoMode ? `Trades (${holdings.length})` : 'Positions & Trades'}
-        </button>
-        <button
-          className={`home-nav-tab ${homeTab === 'trending' ? 'active' : ''}`}
-          onClick={() => setHomeTab('trending')}
-        >
-          Trending 🔥
-        </button>
-      </div>
-
-      {homeTab === 'trades' ? (
-        <div>
-          {/* Open Trades / Positions Section */}
-          <div style={{ marginBottom: '18px' }}>
-            <div className="holdings-header">
-              <span>{isDemoMode ? `Open Positions (${holdings.length})` : 'Open Positions'}</span>
-              <span style={{
-                color: isDemoMode ? 'var(--accent-green)' : '#ff6b6b',
-                fontSize: '10px',
-                fontWeight: 700,
-                background: isDemoMode ? undefined : 'rgba(255, 77, 77, 0.1)',
-                padding: isDemoMode ? undefined : '2px 6px',
-                borderRadius: '4px'
-              }}>
-                {isDemoMode ? 'PAPER POSITIONS' : 'CHAIN-BACKED DATA UNAVAILABLE'}
-              </span>
-            </div>
-
-            {!isDemoMode ? (
-              <div style={{ background: 'var(--bg-card)', border: '1px dashed var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                <div style={{ fontSize: '24px', marginBottom: '8px' }}>🔒</div>
-                <div style={{ fontWeight: 600, color: 'var(--text-main)', marginBottom: '4px', fontSize: '13px' }}>
-                  Live Holdings Unavailable
-                </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-dim)', maxWidth: '340px', margin: '0 auto', lineHeight: 1.4 }}>
-                  On-chain token accounts are not indexed in Phase 1. Since live trading is disabled, token positions remain empty until chain-backed indexing is implemented.
-                </div>
-              </div>
-            ) : holdings.length === 0 ? (
-              <div style={{ background: 'var(--bg-card)', border: '1px dashed var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                <div style={{ fontSize: '24px', marginBottom: '8px' }}>🪙</div>
-                <div style={{ fontWeight: 600, color: 'var(--text-main)', marginBottom: '4px' }}>No Open Trades Yet</div>
-                <div style={{ fontSize: '11px', marginBottom: '14px' }}>Open a position with the lowest 0.20% trading fee on Solana.</div>
-                <button
-                  className="search-btn"
-                  style={{ margin: '0 auto', background: 'var(--accent-green)', color: '#000', fontWeight: 700 }}
-                  onClick={() => { setTradeViewMode('list'); setCurrentNav('trade'); }}
-                >
-                  Explore Top Coins
-                </button>
-              </div>
-            ) : (
-              <div className="holdings-cards-list">
-                {holdings.map((h) => {
-                  const live = tokens.find((t) => t.mint === h.mint);
-                  const livePrice = live ? live.priceUsd : h.avgBuyPriceUsd;
-                  const curVal = h.amount * livePrice;
-                  const costVal = h.amount * h.avgBuyPriceUsd;
-                  const pnlUsd = curVal - costVal;
-                  const pnlPct = costVal > 0 ? (pnlUsd / costVal) * 100 : 0;
-                  const isProfitable = pnlUsd >= 0;
-
-                  return (
-                    <div key={h.mint} className="holding-card">
-                      <div className="holding-main-row" onClick={() => handleTradeHolding(h)}>
-                        <div className="holding-token-info">
-                          {h.imageUrl ? (
-                            <img
-                              src={h.imageUrl}
-                              alt={h.symbol}
-                              className="holding-token-avatar"
-                              onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                            />
-                          ) : (
-                            <div className="holding-token-avatar-fallback">{h.symbol.charAt(0)}</div>
-                          )}
-                          <div className="holding-token-names">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              <span className="holding-token-symbol">{h.symbol}</span>
-                              <span className={`pnl-badge ${isProfitable ? 'positive' : 'negative'}`}>
-                                {isProfitable ? '▲ +' : '▼ -'}${Math.abs(pnlUsd).toFixed(2)} ({isProfitable ? '+' : ''}{pnlPct.toFixed(1)}%)
-                              </span>
-                            </div>
-                            <span className="holding-token-subname">{h.name}</span>
-                          </div>
-                        </div>
-                        <div className="holding-values">
-                          <div className="holding-fiat-val">${curVal.toFixed(2)}</div>
-                          <div className="holding-token-amt">
-                            {h.amount.toLocaleString(undefined, { maximumFractionDigits: 0 })} {h.symbol}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: 'var(--text-dim)', borderTop: '1px solid rgba(255, 255, 255, 0.04)', paddingTop: '6px' }}>
-                        <span>Avg Entry: ${h.avgBuyPriceUsd < 0.01 ? h.avgBuyPriceUsd.toFixed(6) : h.avgBuyPriceUsd.toFixed(4)}</span>
-                        <span>Now: ${livePrice < 0.01 ? livePrice.toFixed(6) : livePrice.toFixed(4)}</span>
-                      </div>
-
-                      {/* Quick actions for this holding */}
-                      <div className="holding-quick-actions">
-                        <button className="holding-sub-btn trade-btn" onClick={() => handleTradeHolding(h)}>
-                          ⇄ Trade / Sell
-                        </button>
-                        <button className="holding-sub-btn" onClick={() => handleSendHolding(h)}>
-                          ↑ Send
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Trade Orders & History */}
-          <div>
-            <div className="holdings-header">
-              <span>Orders & History ({orderHistory.length})</span>
-              <span style={{
-                color: isDemoMode ? 'var(--text-dim)' : 'var(--accent-cyan)',
-                fontSize: '10px',
-                fontWeight: 700,
-                background: isDemoMode ? undefined : 'rgba(0, 240, 255, 0.1)',
-                padding: isDemoMode ? undefined : '2px 6px',
-                borderRadius: '4px'
-              }}>
-                {isDemoMode ? 'RECENT PAPER ORDERS' : '⚡ LIVE ON-CHAIN ORDERS'}
-              </span>
-            </div>
-
-            {orderHistory.length === 0 ? (
-              <div style={{ background: 'var(--bg-card)', border: '1px dashed var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '11px' }}>
-                {isDemoMode ? 'No completed paper trades yet.' : 'No completed on-chain trades yet.'}
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                {orderHistory.slice(0, 5).map((item) => {
-                  const isBuy = item.type === 'buy';
-                  return (
-                    <div key={item.id} className="holding-card" style={{ padding: '8px 10px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <span style={{
-                            padding: '2px 6px',
-                            borderRadius: '4px',
-                            fontSize: '10px',
-                            fontWeight: 800,
-                            background: isBuy ? 'rgba(0, 240, 160, 0.15)' : 'rgba(255, 71, 87, 0.15)',
-                            color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)'
-                          }}>
-                            {item.type.toUpperCase()}
-                          </span>
-                          <span style={{ fontWeight: 700, fontSize: '12px' }}>{item.symbol}</span>
-                          {item.realizedPnlUsd !== undefined && (
-                            <span className={`pnl-badge ${item.realizedPnlUsd >= 0 ? 'positive' : 'negative'}`} style={{ fontSize: '9px' }}>
-                              PnL: {item.realizedPnlUsd >= 0 ? '+' : '-'}${Math.abs(item.realizedPnlUsd).toFixed(2)}
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ textAlign: 'right', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
-                          <div style={{ fontWeight: 700, color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
-                            {isBuy ? '+' : '-'}{item.amountTokens.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                          </div>
-                          <div style={{ fontSize: '10px', color: 'var(--text-dim)' }}>
-                            {item.amountSol.toFixed(4)} SOL
-                          </div>
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px', fontSize: '9px', color: 'var(--text-dim)' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span>{item.time}</span>
-                          {item.executionMs !== undefined && (
-                            <span style={{
-                              color: 'var(--accent-cyan)',
-                              background: 'rgba(0, 240, 255, 0.12)',
-                              padding: '1px 5px',
-                              borderRadius: '3px',
-                              fontFamily: 'var(--font-mono)',
-                              fontWeight: 700,
-                              fontSize: '9px'
-                            }}>
-                              ⚡ {item.executionMs < 1000 ? `${item.executionMs}ms` : `${(item.executionMs / 1000).toFixed(2)}s`}
-                            </span>
-                          )}
-                        </div>
-                        {item.signature.startsWith('SIMULATED_') ? (
-                          <span style={{ color: '#c084fc', fontFamily: 'var(--font-mono)' }}>[Demo Paper Simulation]</span>
-                        ) : (
-                          <a href={`https://solscan.io/tx/${item.signature}`} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-cyan)' }}>
-                            Solscan ↗
-                          </a>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      ) : (
-        /* Trending Tab */
-        <div>
-          <div className="holdings-header">
-            <span>Trending Solana Markets</span>
-            <span style={{ color: 'var(--accent-cyan)', fontSize: '10px' }}>TAP TO TRADE</span>
-          </div>
-
-          <div className="holdings-cards-list">
-            {tokens.slice(0, 10).map((tok, idx) => (
-              <div
-                key={tok.mint}
-                className="holding-card"
-                style={{ cursor: 'pointer' }}
-                onClick={() => handleOpenCoinDetail(tok)}
-              >
-                <div className="holding-main-row">
-                  <div className="holding-token-info">
-                    <div className={`rank-pill ${idx === 0 ? 'gold' : idx === 1 ? 'silver' : idx === 2 ? 'bronze' : ''}`}>
-                      {idx + 1}
-                    </div>
-                    {tok.imageUrl ? (
-                      <img
-                        src={tok.imageUrl}
-                        alt={tok.symbol}
-                        className="holding-token-avatar"
-                        onError={(e) => { (e.target as HTMLImageElement).style.display = 'none'; }}
-                      />
-                    ) : (
-                      <div className="holding-token-avatar-fallback">{tok.symbol.charAt(0)}</div>
-                    )}
-                    <div className="holding-token-names">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span className="holding-token-symbol">{tok.symbol}</span>
-                        <span className={`dex-tag ${tok.dexId}`} style={{ fontSize: '9px', padding: '1px 5px' }}>
-                          {DEX_LABELS[tok.dexId] || tok.dexId}
-                        </span>
-                      </div>
-                      <span className="holding-token-subname">{tok.name}</span>
-                    </div>
-                  </div>
-                  <div className="holding-values">
-                    <div className="holding-fiat-val">${tok.priceUsd < 0.01 ? tok.priceUsd.toFixed(6) : tok.priceUsd.toFixed(4)}</div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', fontSize: '10px' }}>
-                      <span style={{ color: tok.change24h >= 0 ? 'var(--accent-green)' : 'var(--accent-red)', fontWeight: 700 }}>
-                        {tok.change24h >= 0 ? '+' : ''}{tok.change24h.toFixed(1)}%
-                      </span>
-                      <span style={{ color: 'var(--text-dim)' }}>
-                        ${tok.volume24h >= 1_000_000 ? (tok.volume24h / 1_000_000).toFixed(1) + 'M' : (tok.volume24h / 1000).toFixed(0) + 'k'} Vol
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
 
   const renderTradeScreen = () => {
     // Mode 1: Top 10 Highest Volume Tokens List & Search Bar
@@ -2589,7 +2040,7 @@ export default function App() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
             <h2 style={{ fontSize: '18px', fontWeight: 800 }}>Trade Markets</h2>
             <span className="lowest-fee-pill">
-              ⚡ 0.20% Fee · Lowest
+              âš¡ 0.20% Fee Â· Lowest
             </span>
           </div>
 
@@ -2670,7 +2121,7 @@ export default function App() {
                     }}
                     style={{ cursor: 'pointer', fontFamily: 'var(--font-mono)', display: 'flex', alignItems: 'center', gap: '4px' }}
                   >
-                    CA: {tok.mint.slice(0, 6)}...{tok.mint.slice(-4)} {caCopied ? '✓' : '⎘'}
+                    CA: {tok.mint.slice(0, 6)}...{tok.mint.slice(-4)} {caCopied ? 'âœ“' : 'âŽ˜'}
                   </span>
                   <span>${(tok.totalLiquidity / 1_000_000).toFixed(2)}M Liq</span>
                 </div>
@@ -2698,7 +2149,7 @@ export default function App() {
       <div>
         {/* Back Link Button */}
         <button className="back-link-btn" onClick={() => setTradeViewMode('list')}>
-          ← Back to Markets
+          â† Back to Markets
         </button>
 
         {/* Coin Detail Header */}
@@ -2729,7 +2180,7 @@ export default function App() {
                   onClick={() => handleCopyCA(selectedToken.mint)}
                   style={{ cursor: 'pointer', color: 'var(--accent-cyan)', fontFamily: 'var(--font-mono)' }}
                 >
-                  CA: {selectedToken.mint.slice(0, 4)}...{selectedToken.mint.slice(-4)} {caCopied ? '✓' : '⎘'}
+                  CA: {selectedToken.mint.slice(0, 4)}...{selectedToken.mint.slice(-4)} {caCopied ? 'âœ“' : 'âŽ˜'}
                 </span>
               </div>
             </div>
@@ -2740,7 +2191,7 @@ export default function App() {
               ${selectedToken.priceUsd < 0.01 ? selectedToken.priceUsd.toFixed(6) : selectedToken.priceUsd.toFixed(4)}
             </div>
             <span className={`pnl-badge ${isUp ? 'positive' : 'negative'}`} style={{ marginTop: '2px' }}>
-              {isUp ? '▲ +' : '▼ '}{selectedToken.change24h.toFixed(1)}%
+              {isUp ? 'â–² +' : 'â–¼ '}{selectedToken.change24h.toFixed(1)}%
             </span>
           </div>
         </div>
@@ -2761,7 +2212,7 @@ export default function App() {
                 syncSelectedTokenBalance(activeWallet.pubkey, selectedToken.mint);
               }
               if (heldCoinAmt > 0) {
-                setAmount(heldCoinAmt >= 1 ? Math.floor(heldCoinAmt).toString() : heldCoinAmt.toString());
+                setAmount(heldCoinAmt.toString());
               }
             }}
           >
@@ -2774,7 +2225,9 @@ export default function App() {
           <div className="swap-card-header">
             <span>{isBuying ? 'YOU SPEND' : `SELL ${selectedToken.symbol}`}</span>
             <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span>Balance: {isBuying ? `${walletBalance.toFixed(4)} SOL` : `${heldCoinAmt > 0 ? (heldCoinAmt >= 1 ? heldCoinAmt.toLocaleString(undefined, { maximumFractionDigits: 4 }) : heldCoinAmt.toString()) : '0'} ${selectedToken.symbol}`}</span>
+              <span title={isBuying ? `Exact: ${walletBalance} SOL` : `Exact: ${formatExactTokenAmount(heldCoinAmt, heldForCoin?.decimals)} ${selectedToken.symbol}`}>
+                Balance: {isBuying ? `${formatSolAmount(walletBalance)} SOL` : `${heldCoinAmt > 0 ? formatTokenAmount(heldCoinAmt, heldForCoin?.decimals) : '0'} ${selectedToken.symbol}`}
+              </span>
               {isBuying && (
                 <button
                   onClick={handleAirdropTestSol}
@@ -2809,7 +2262,7 @@ export default function App() {
             <div className="swap-token-badge">
               {isBuying ? (
                 <>
-                  <span style={{ color: 'var(--accent-purple)' }}>◎</span>
+                  <span style={{ color: 'var(--accent-purple)' }}>â—Ž</span>
                   <span>SOL</span>
                 </>
               ) : (
@@ -2853,7 +2306,10 @@ export default function App() {
                         setAmount(heldCoinAmt.toString());
                       } else {
                         const val = heldCoinAmt * fraction;
-                        setAmount(val >= 1 ? Math.floor(val).toString() : Number(val.toPrecision(4)).toString());
+                        const dec = heldForCoin?.decimals ?? selectedToken.decimals ?? 6;
+                        const factor = Math.pow(10, dec);
+                        const atomic = Math.floor(val * factor);
+                        setAmount((atomic / factor).toString());
                       }
                     }}
                   >
@@ -2869,17 +2325,17 @@ export default function App() {
         <div className="comparator-panel">
           <div className="comparator-header">
             <div className="comparator-title">
-              <span>⚡ Best-Route Comparator</span>
+              <span>âš¡ Best-Route Comparator</span>
               <span className="estimate-disclaimer-pill">READ-ONLY</span>
             </div>
             <div className="comparator-freshness">
               {isComparingRoutes ? (
-                <span style={{ color: 'var(--accent-cyan)' }}>● Quoting live venues...</span>
+                <span style={{ color: 'var(--accent-cyan)' }}>â— Quoting live venues...</span>
               ) : routeComparison ? (
                 <span>
                   {routeComparison.best_route_index !== undefined && routeComparison.best_route_index !== null && routeComparison.routes[routeComparison.best_route_index]?.state_slot
                     ? `Slot #${routeComparison.routes[routeComparison.best_route_index].state_slot}`
-                    : 'Live On-Chain'} · {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    : 'Live On-Chain'} Â· {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                 </span>
               ) : (
                 <span style={{ color: 'var(--text-dim)' }}>Ready to quote</span>
@@ -2897,7 +2353,7 @@ export default function App() {
               color: 'var(--accent-red)',
               marginBottom: '10px'
             }}>
-              ⚠️ Route comparison warning: {comparisonError}
+              âš ï¸ Route comparison warning: {comparisonError}
             </div>
           )}
 
@@ -2908,13 +2364,15 @@ export default function App() {
               : null;
             const diffAtomic = routeComparison.output_difference_atomic || 0;
             const isBuy = activeTab === 'buy';
+            const tokenDec = selectedToken.decimals ?? heldForCoin?.decimals ?? 6;
+            const tokenFactor = Math.pow(10, tokenDec);
 
             const bestNetFormatted = isBuy
-              ? `${((best.net_output_atomic || 0) / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${selectedToken.symbol}`
+              ? `${formatTokenAmount((best.net_output_atomic || 0) / tokenFactor, tokenDec)} ${selectedToken.symbol}`
               : `${((best.net_output_atomic || 0) / 1e9).toFixed(6)} SOL`;
 
             const bestGrossFormatted = isBuy
-              ? `${((best.gross_output_atomic || 0) / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${selectedToken.symbol}`
+              ? `${formatTokenAmount((best.gross_output_atomic || 0) / tokenFactor, tokenDec)} ${selectedToken.symbol}`
               : `${((best.gross_output_atomic || 0) / 1e9).toFixed(6)} SOL`;
 
             const platformFeeDisplay = best.platform_fee_atomic
@@ -2923,12 +2381,12 @@ export default function App() {
 
             const runnerUpNetFormatted = runnerUp && runnerUp.net_output_atomic
               ? (isBuy
-                ? `${(runnerUp.net_output_atomic / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${selectedToken.symbol}`
+                ? `${formatTokenAmount((runnerUp.net_output_atomic || 0) / tokenFactor, tokenDec)} ${selectedToken.symbol}`
                 : `${(runnerUp.net_output_atomic / 1e9).toFixed(6)} SOL`)
               : null;
 
             const diffDisplay = isBuy
-              ? `+${(diffAtomic / 1e6).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${selectedToken.symbol}`
+              ? `+${formatTokenAmount(diffAtomic / tokenFactor, tokenDec)} ${selectedToken.symbol}`
               : `+${(diffAtomic / 1e9).toFixed(6)} SOL`;
 
             const pctAdvantage = runnerUp && runnerUp.net_output_atomic && runnerUp.net_output_atomic > 0
@@ -2940,7 +2398,7 @@ export default function App() {
                 {/* Winner Card */}
                 <div className="best-route-winner-card">
                   <div className="best-route-badge">
-                    🏆 Recommended Route
+                    ðŸ† Recommended Route
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
                     <span style={{ fontWeight: 800, fontSize: '14px', color: 'var(--accent-green)' }}>
@@ -2993,14 +2451,14 @@ export default function App() {
                         onClick={() => handleCopyCA(best.pool_address || '')}
                         style={{ cursor: 'pointer', color: 'var(--accent-cyan)' }}
                       >
-                        Copy Pool CA ⎘
+                        Copy Pool CA âŽ˜
                       </span>
                     </div>
                   )}
 
                   <div style={{ marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed rgba(255, 255, 255, 0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ fontSize: '10px', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <span style={{ color: 'var(--accent-cyan)' }}>●</span>
+                      <span style={{ color: 'var(--accent-cyan)' }}>â—</span>
                       <span>Phase 3 Unsigned Candidate Target</span>
                     </span>
                     <button
@@ -3022,7 +2480,7 @@ export default function App() {
                     >
                       {isPreparingCandidate && selectedRouteIdx === routeComparison.best_route_index
                         ? 'Preparing...'
-                        : 'Prepare This Candidate →'}
+                        : 'Prepare This Candidate â†’'}
                     </button>
                   </div>
                 </div>
@@ -3033,7 +2491,7 @@ export default function App() {
                     <div>
                       <div style={{ color: 'var(--text-muted)', fontSize: '10px' }}>RUNNER-UP ROUTE</div>
                       <div style={{ fontWeight: 700, color: 'var(--text-main)', marginTop: '1px' }}>
-                        🥈 {runnerUp.venue} ({runnerUpNetFormatted})
+                        ðŸ¥ˆ {runnerUp.venue} ({runnerUpNetFormatted})
                       </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>
@@ -3050,7 +2508,7 @@ export default function App() {
                 {/* Recommendation Reason Notice */}
                 {routeComparison.recommendation_reason && (
                   <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginBottom: '8px', fontStyle: 'italic', padding: '0 4px' }}>
-                    💡 {routeComparison.recommendation_reason}
+                    ðŸ’¡ {routeComparison.recommendation_reason}
                   </div>
                 )}
               </>
@@ -3062,8 +2520,8 @@ export default function App() {
                 <span>Est. Net Output (Reference):</span>
                 <span style={{ fontWeight: 700, color: 'var(--text-main)' }}>
                   {activeTab === 'buy'
-                    ? `${estimatedTokensOut.toLocaleString(undefined, { maximumFractionDigits: 0 })} ${selectedToken.symbol} (EST)`
-                    : `${netSolFromSell.toFixed(4)} SOL (EST)`}
+                    ? `${formatTokenAmount(estimatedTokensOut, selectedToken.decimals)} ${selectedToken.symbol} (EST)`
+                    : `${formatSolAmount(netSolFromSell)} SOL (EST)`}
                 </span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -3094,7 +2552,7 @@ export default function App() {
                 }}
               >
                 <span>Supported Venues & Discovery ({routeComparison.routes.length})</span>
-                <span>{showAllRoutes ? '▲ Hide Details' : '▼ Compare All Venues'}</span>
+                <span>{showAllRoutes ? 'â–² Hide Details' : 'â–¼ Compare All Venues'}</span>
               </div>
 
               {showAllRoutes && (
@@ -3121,7 +2579,7 @@ export default function App() {
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <span style={{ fontSize: '11px' }}>
-                            {isWinner ? '🏆' : isRunnerUp ? '🥈' : '•'}
+                            {isWinner ? 'ðŸ†' : isRunnerUp ? 'ðŸ¥ˆ' : 'â€¢'}
                           </span>
                           <div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -3145,8 +2603,8 @@ export default function App() {
                             <div>
                               <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: isWinner ? 'var(--accent-green)' : 'var(--text-main)' }}>
                                 {activeTab === 'buy'
-                                  ? `${(r.net_output_atomic / 1e6).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${selectedToken.symbol}`
-                                  : `${(r.net_output_atomic / 1e9).toFixed(5)} SOL`}
+                                  ? `${formatTokenAmount((r.net_output_atomic || 0) / Math.pow(10, selectedToken.decimals ?? heldForCoin?.decimals ?? 6), selectedToken.decimals ?? heldForCoin?.decimals)} ${selectedToken.symbol}`
+                                  : `${((r.net_output_atomic || 0) / 1e9).toFixed(5)} SOL`}
                               </div>
                               <div style={{ fontSize: '9px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', marginTop: '1px' }}>
                                 Impact: {r.price_impact_pct !== undefined && r.price_impact_pct !== null ? `${r.price_impact_pct.toFixed(2)}%` : 'N/A'} | Fee: {(r.venue_fee_bps ? r.venue_fee_bps / 100 : 0).toFixed(2)}%
@@ -3256,7 +2714,7 @@ export default function App() {
                     Dust Filtering: Minimum ${routeComparison.min_liquidity_threshold_usd.toLocaleString()} liquidity & ${routeComparison.min_volume_threshold_usd.toLocaleString()} 24h volume.
                   </div>
                   <div style={{ fontSize: '9px', color: 'var(--text-dim)', marginTop: '4px', lineHeight: 1.4 }}>
-                    ℹ️ <strong>Routing & Filtering Notice:</strong> Direct AMM quoting is active for Pump.fun and PumpSwap. Liquidity across Raydium, Meteora, and Orca is evaluated via Jupiter meta-aggregation; dust thresholds filter indexed pools for inspection but do not constrain Jupiter&apos;s internal route-planner.
+                    â„¹ï¸ <strong>Routing & Filtering Notice:</strong> Direct AMM quoting is active for Pump.fun and PumpSwap. Liquidity across Raydium, Meteora, and Orca is evaluated via Jupiter meta-aggregation; dust thresholds filter indexed pools for inspection but do not constrain Jupiter&apos;s internal route-planner.
                   </div>
                 </div>
               )}
@@ -3340,7 +2798,7 @@ export default function App() {
           marginBottom: '10px'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontSize: '13px' }}>⚡</span>
+            <span style={{ fontSize: '13px' }}>âš¡</span>
             <div>
               <div style={{ fontSize: '11px', fontWeight: 700, color: autoApprove ? 'var(--accent-green)' : 'var(--text-main)' }}>
                 1-Click Auto-Approval
@@ -3381,8 +2839,8 @@ export default function App() {
           marginBottom: '8px'
         }}>
           {isDemoMode
-            ? '🧪 DEMO MODE: Paper simulation only. Real keys are never used.'
-            : '🛡️ PHASE 3: Real Unsigned Candidate Preparation & Simulation. Signing disabled.'}
+            ? 'ðŸ§ª DEMO MODE: Paper simulation only. Real keys are never used.'
+            : 'ðŸ›¡ï¸ PHASE 3: Real Unsigned Candidate Preparation & Simulation. Signing disabled.'}
         </div>
 
         {/* Submit Execution Button - Demo Paper Mode or Phase 3 Live Candidate Mode */}
@@ -3404,7 +2862,7 @@ export default function App() {
           >
             {isLoadingPreview
               ? 'PREPARING DEMO SIMULATION...'
-              : `🧪 DEMO PAPER ${activeTab.toUpperCase()} ${selectedToken.symbol}`}
+              : `ðŸ§ª DEMO PAPER ${activeTab.toUpperCase()} ${selectedToken.symbol}`}
           </button>
         ) : (() => {
           const activeCandidateRoute = routeComparison && selectedRouteIdx !== null && routeComparison.routes[selectedRouteIdx]
@@ -3434,10 +2892,10 @@ export default function App() {
                 }}
               >
                 {isPreparingCandidate
-                  ? '🔍 PREPARING & SIMULATING CANDIDATE...'
+                  ? 'ðŸ” PREPARING & SIMULATING CANDIDATE...'
                   : activeCandidateRoute
-                    ? `🔍 PREPARE & VALIDATE CANDIDATE (${activeCandidateRoute.venue})`
-                    : '🔍 SELECT AN ESTIMATED ROUTE TO PREPARE'}
+                    ? `ðŸ” PREPARE & VALIDATE CANDIDATE (${activeCandidateRoute.venue})`
+                    : 'ðŸ” SELECT AN ESTIMATED ROUTE TO PREPARE'}
               </button>
 
               {candidateError && (
@@ -3451,7 +2909,7 @@ export default function App() {
                   marginBottom: '10px',
                   lineHeight: 1.4,
                 }}>
-                  <div style={{ fontWeight: 700, marginBottom: '2px' }}>⚠️ Candidate Preparation Refused:</div>
+                  <div style={{ fontWeight: 700, marginBottom: '2px' }}>âš ï¸ Candidate Preparation Refused:</div>
                   <div>{candidateError}</div>
                 </div>
               )}
@@ -3463,7 +2921,7 @@ export default function App() {
                 marginBottom: '14px',
                 lineHeight: 1.4,
               }}>
-                🛡️ <strong>Live Swap Preparation:</strong> Fetches on-chain state, builds real Solana swap transaction, enforces native platform treasury policy (<code style={{ color: 'var(--accent-cyan)' }}>AnWn...9eH</code>), and runs read-only RPC simulation before signing.
+                ðŸ›¡ï¸ <strong>Live Swap Preparation:</strong> Fetches on-chain state, builds real Solana swap transaction, enforces native platform treasury policy (<code style={{ color: 'var(--accent-cyan)' }}>AnWn...9eH</code>), and runs read-only RPC simulation before signing.
               </div>
             </>
           );
@@ -3471,7 +2929,7 @@ export default function App() {
 
         {autoApprove && isDemoMode && (
           <div style={{ fontSize: '10px', color: 'var(--accent-green)', textAlign: 'center', marginBottom: '14px', fontWeight: 600 }}>
-            ⚡ 1-Click execution active · No password prompt on submit
+            âš¡ 1-Click execution active Â· No password prompt on submit
           </div>
         )}
 
@@ -3493,15 +2951,18 @@ export default function App() {
 
           {!isDemoMode ? (
             <div style={{ background: 'var(--bg-card)', border: '1px dashed var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '14px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '11px' }}>
-              🔒 Live on-chain token position tracking is unavailable. Live trading is disabled in Phase 1.
+              ðŸ”’ Live on-chain token position tracking is unavailable. Live trading is disabled in Phase 1.
             </div>
           ) : heldCoinAmt > 0 ? (
             <div className="position-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
                 <div>
                   <div style={{ fontSize: '11px', color: 'var(--text-dim)' }}>Holding Amount</div>
-                  <div style={{ fontWeight: 800, fontSize: '15px' }}>
-                    {heldCoinAmt.toLocaleString()} {selectedToken.symbol}
+                  <div
+                    style={{ fontWeight: 800, fontSize: '15px' }}
+                    title={`Exact: ${formatExactTokenAmount(heldCoinAmt, heldForCoin?.decimals ?? selectedToken.decimals)} ${selectedToken.symbol}`}
+                  >
+                    {formatTokenAmount(heldCoinAmt, heldForCoin?.decimals ?? selectedToken.decimals)} {selectedToken.symbol}
                   </div>
                 </div>
                 <div style={{ textAlign: 'right' }}>
@@ -3524,10 +2985,10 @@ export default function App() {
                 style={{ width: '100%', padding: '8px' }}
                 onClick={() => {
                   setActiveTab('sell');
-                  setAmount(Math.floor(heldCoinAmt).toString());
+                  setAmount(heldCoinAmt.toString());
                 }}
               >
-                ⚡ Quick Sell / Take Profit (100%)
+                âš¡ Quick Sell / Take Profit (100%)
               </button>
             </div>
           ) : (
@@ -3540,7 +3001,7 @@ export default function App() {
         {/* Orders & Trade History for this coin */}
         <div style={{ marginBottom: '16px' }}>
           <div className="holdings-header">
-            <span>Trade History · {selectedToken.symbol} {isDemoMode ? `(${coinOrders.length})` : ''}</span>
+            <span>Trade History Â· {selectedToken.symbol} {isDemoMode ? `(${coinOrders.length})` : ''}</span>
             <span style={{
               color: isDemoMode ? 'var(--text-dim)' : '#ff6b6b',
               fontSize: '10px',
@@ -3555,7 +3016,7 @@ export default function App() {
 
           {!isDemoMode ? (
             <div style={{ background: 'var(--bg-card)', border: '1px dashed var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '14px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '11px' }}>
-              🔒 Live on-chain order history is unavailable until RPC transaction indexing is implemented.
+              ðŸ”’ Live on-chain order history is unavailable until RPC transaction indexing is implemented.
             </div>
           ) : coinOrders.length === 0 ? (
             <div style={{ background: 'var(--bg-card)', border: '1px dashed var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '14px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '11px' }}>
@@ -3586,11 +3047,14 @@ export default function App() {
                         )}
                       </div>
                       <div style={{ textAlign: 'right', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
-                        <div style={{ fontWeight: 700, color: isBuyOrd ? 'var(--accent-green)' : 'var(--accent-red)' }}>
-                          {isBuyOrd ? '+' : '-'}{ord.amountTokens.toLocaleString(undefined, { maximumFractionDigits: 0 })} {ord.symbol}
+                        <div
+                          style={{ fontWeight: 700, color: isBuyOrd ? 'var(--accent-green)' : 'var(--accent-red)' }}
+                          title={`Exact: ${isBuyOrd ? '+' : '-'}${formatExactTokenAmount(ord.amountTokens, ord.decimals)} ${ord.symbol}${ord.rawAmountAtomic ? ` (${ord.rawAmountAtomic} atomic)` : ''}`}
+                        >
+                          {isBuyOrd ? '+' : '-'}{formatTokenAmount(ord.amountTokens, ord.decimals)} {ord.symbol}
                         </div>
-                        <div style={{ fontSize: '10px', color: 'var(--text-dim)' }}>
-                          {ord.amountSol.toFixed(4)} SOL
+                        <div style={{ fontSize: '10px', color: 'var(--text-dim)' }} title={`Exact: ${ord.amountSol} SOL`}>
+                          {formatSolAmount(ord.amountSol)} SOL
                         </div>
                       </div>
                     </div>
@@ -3607,7 +3071,7 @@ export default function App() {
                             fontWeight: 700,
                             fontSize: '9px'
                           }}>
-                            ⚡ {ord.executionMs < 1000 ? `${ord.executionMs}ms` : `${(ord.executionMs / 1000).toFixed(2)}s`}
+                            âš¡ {ord.executionMs < 1000 ? `${ord.executionMs}ms` : `${(ord.executionMs / 1000).toFixed(2)}s`}
                           </span>
                         )}
                       </div>
@@ -3615,7 +3079,7 @@ export default function App() {
                         <span style={{ color: '#c084fc', fontFamily: 'var(--font-mono)' }}>[Demo Simulation]</span>
                       ) : (
                         <a href={`https://solscan.io/tx/${ord.signature}`} target="_blank" rel="noreferrer" style={{ color: 'var(--accent-cyan)' }}>
-                          Solscan ↗
+                          Solscan â†—
                         </a>
                       )}
                     </div>
@@ -3629,451 +3093,274 @@ export default function App() {
     );
   };
 
-  const renderHistoryScreen = () => (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <h2 style={{ fontSize: '18px', fontWeight: 800 }}>Activity</h2>
-          <span style={{
-            fontSize: '10px',
-            padding: '2px 8px',
-            borderRadius: '12px',
-            fontWeight: 700,
-            background: isDemoMode ? 'rgba(168, 85, 247, 0.15)' : 'rgba(0, 240, 255, 0.15)',
-            color: isDemoMode ? '#c084fc' : 'var(--accent-cyan)'
-          }}>
-            {isDemoMode ? '🧪 DEMO PAPER TRADES' : '⚡ LIVE ON-CHAIN ORDERS'}
-          </span>
-        </div>
-        <span style={{ fontSize: '11px', color: 'var(--text-dim)' }}>
-          {isDemoMode ? `${orderHistory.length} Simulations` : `${orderHistory.length} Transactions`}
-        </span>
-      </div>
 
-      {orderHistory.length === 0 ? (
-        <div style={{ background: 'var(--bg-card)', border: '1px dashed var(--border-subtle)', borderRadius: 'var(--radius-md)', padding: '32px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
-          <div style={{ fontSize: '28px', marginBottom: '8px' }}>📜</div>
-          <div style={{ fontWeight: 600, color: 'var(--text-main)', marginBottom: '4px' }}>
-            {isDemoMode ? 'No Demo Paper Trades Yet' : 'No Live On-Chain Trades Yet'}
-          </div>
-          <div style={{ fontSize: '11px' }}>
-            {isDemoMode ? 'Paper trade executions will appear here labeled as simulations.' : 'Confirmed live transactions will appear here with execution latency metrics.'}
-          </div>
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          {orderHistory.map((item) => {
-            const isBuy = item.type === 'buy';
-            return (
-              <div key={item.id} className="holding-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <div style={{
-                      width: '32px',
-                      height: '32px',
-                      borderRadius: '50%',
-                      background: isBuy ? 'rgba(0, 240, 160, 0.15)' : 'rgba(255, 71, 87, 0.15)',
-                      color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontWeight: 800,
-                      fontSize: '14px'
-                    }}>
-                      {isBuy ? '↓' : '↑'}
-                    </div>
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span>{item.type.toUpperCase()}</span>
-                        <span style={{ color: 'var(--accent-cyan)' }}>{item.symbol}</span>
-                      </div>
-                      <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span>{item.time}</span>
-                        {item.executionMs !== undefined && (
-                          <span style={{
-                            color: 'var(--accent-cyan)',
-                            background: 'rgba(0, 240, 255, 0.12)',
-                            padding: '1px 5px',
-                            borderRadius: '3px',
-                            fontFamily: 'var(--font-mono)',
-                            fontWeight: 700,
-                            fontSize: '9px'
-                          }}>
-                            ⚡ {item.executionMs < 1000 ? `${item.executionMs}ms` : `${(item.executionMs / 1000).toFixed(2)}s`}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
 
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontWeight: 700, fontSize: '13px', color: isBuy ? 'var(--accent-green)' : 'var(--accent-red)' }}>
-                      {isBuy ? '+' : '-'}{item.amountTokens.toLocaleString(undefined, { maximumFractionDigits: 0 })} {item.symbol}
-                    </div>
-                    <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                      {item.amountSol.toFixed(4)} SOL
-                    </div>
-                  </div>
-                </div>
 
-                <div style={{ borderTop: '1px solid rgba(255, 255, 255, 0.05)', paddingTop: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10px' }}>
-                  <span style={{ color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
-                    {item.signature.startsWith('SIMULATED_') ? 'Simulated Ref: ' + item.signature.slice(0, 18) + '...' : `Sig: ${item.signature.slice(0, 8)}...${item.signature.slice(-6)}`}
-                  </span>
-                  {item.signature.startsWith('SIMULATED_') ? (
-                    <span style={{ color: '#c084fc', fontFamily: 'var(--font-mono)', fontSize: '9px', background: 'rgba(168, 85, 247, 0.15)', padding: '2px 6px', borderRadius: '4px' }}>
-                      [SIMULATED - NO ON-CHAIN TX]
-                    </span>
-                  ) : (
-                    <a
-                      href={`https://solscan.io/tx/${item.signature}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: 'var(--accent-cyan)', textDecoration: 'underline' }}
-                    >
-                      Solscan ↗
-                    </a>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-
-  const renderReceiveModal = () => {
-    if (!showReceiveModal || !activeWallet) return null;
-
-    return (
-      <div className="modal-backdrop">
-        <div className="modal-content" style={{ width: '380px', textAlign: 'center' }}>
-          <div className="modal-header">
-            <span className="modal-title">Receive Solana &amp; Tokens</span>
-            <span className="modal-badge">SOL / SPL</span>
-          </div>
-
-          {/* Clean styled QR visual code */}
-          <div style={{
-            margin: '16px auto',
-            width: '160px',
-            height: '160px',
-            background: '#ffffff',
-            borderRadius: '12px',
-            padding: '12px',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)'
-          }}>
-            <svg width="136" height="136" viewBox="0 0 29 29" shapeRendering="crispEdges">
-              <path fill="#000000" d="M0 0h7v7H0zm2 2v3h3V2zm7 0h2v1H9zm3 0h1v1h-1zm2 0h1v3h-1zm3 0h1v1h-1zm2 0h7v7h-7zm2 2v3h3V2zM7 9h1v1H7zm3 0h1v1h-1zm2 0h1v2h-1zm3 0h2v1h-2zm4 0h1v1h-1zm-9 2h2v1h-2zm3 0h2v1h-2zm5 0h2v2h-2zm-7 2h1v1h-1zm2 0h1v1h-1zm-8 1h1v2H6zm2 0h2v1H8zm5 0h1v1h-1zm3 0h1v1h-1zm-9 2h1v1H7zm3 0h1v1h-1zm5 0h1v1h-1zm4 0h1v1h-1zm-8 2h1v1H8zm2 0h2v1h-2zm4 0h1v2h-1zm-8 2h1v1H8zm4 0h1v1h-1zm-6 1h1v1H6zm14 0h1v1h-1zm-18 2h7v7H2zm2 2v3h3v-3zm7 0h1v1H9zm2 0h2v2h-2zm3 0h1v1h-1zm2 0h1v2h-1zm4 0h1v1h-1zm2 0h1v1h-1zm-7 2h1v1h-1zm2 0h2v1h-2zm-8 1h2v1H7zm11 0h1v1h-1zm3 0h1v2h-1zm-8 1h1v1h-1zm2 0h1v1h-1zm-5 1h2v1H7zm8 0h1v1h-1z" />
-            </svg>
-          </div>
-
-          <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '8px' }}>
-            Your Solana Public Key:
-          </div>
-
-          <div style={{
-            background: 'var(--bg-primary)',
-            padding: '10px',
-            borderRadius: 'var(--radius-md)',
-            fontFamily: 'var(--font-mono)',
-            fontSize: '11px',
-            color: 'var(--text-main)',
-            wordBreak: 'break-all',
-            marginBottom: '16px',
-            border: '1px solid var(--border-subtle)'
-          }}>
-            {activeWallet.pubkey}
-          </div>
-
-          <div className="modal-actions" style={{ justifyContent: 'center', gap: '8px' }}>
-            <button className="modal-btn-cancel" onClick={() => setShowReceiveModal(false)}>
-              CLOSE
-            </button>
-            <button className="modal-btn-confirm" onClick={handleCopyWallet}>
-              {copySuccess ? '✓ COPIED!' : 'COPY ADDRESS'}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  const renderSendModal = () => {
-    if (!showSendModal || !activeWallet) return null;
-
-    const isSendingSol = sendAsset === 'SOL';
-    const heldToken = holdings.find((h) => h.mint === sendAsset);
-    const maxAvailable = isSendingSol ? Math.max(0, walletBalance - 0.005) : (heldToken ? heldToken.amount : 0);
-
-    return (
-      <div className="modal-backdrop">
-        <div className="modal-content" style={{ width: '420px' }}>
-          <div className="modal-header">
-            <span className="modal-title">Send Crypto</span>
-            <span className="modal-badge">LOCAL SIGNING</span>
-          </div>
-
-          {/* Asset Selection */}
-          <div style={{ marginBottom: '12px' }}>
-            <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-              SELECT ASSET
-            </label>
-            <select
-              className="route-selector"
-              value={sendAsset}
-              onChange={(e) => setSendAsset(e.target.value)}
-            >
-              <option value="SOL">SOL — Balance: {walletBalance.toFixed(4)} SOL</option>
-              {holdings.map((h) => (
-                <option key={h.mint} value={h.mint}>
-                  {h.symbol} ({h.name}) — Balance: {h.amount.toLocaleString()} {h.symbol}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Recipient Address */}
-          <div style={{ marginBottom: '12px' }}>
-            <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-              RECIPIENT SOLANA ADDRESS
-            </label>
-            <input
-              type="text"
-              className="input-field"
-              placeholder="Base58 Solana public key..."
-              value={sendRecipient}
-              onChange={(e) => setSendRecipient(e.target.value)}
-            />
-          </div>
-
-          {/* Send Amount */}
-          <div style={{ marginBottom: '12px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', fontSize: '11px' }}>
-              <span style={{ color: 'var(--text-muted)' }}>AMOUNT</span>
-              <span
-                style={{ color: 'var(--accent-cyan)', cursor: 'pointer' }}
-                onClick={() => setSendAmount(maxAvailable > 0 ? (isSendingSol ? maxAvailable.toFixed(4) : Math.floor(maxAvailable).toString()) : '0')}
-              >
-                Max: {isSendingSol ? `${maxAvailable.toFixed(4)} SOL` : `${Math.floor(maxAvailable).toLocaleString()} ${heldToken?.symbol || ''}`}
-              </span>
-            </div>
-            <input
-              type="number"
-              className="input-field"
-              placeholder="0.0"
-              value={sendAmount}
-              onChange={(e) => setSendAmount(e.target.value)}
-              min="0"
-              step="any"
-            />
-          </div>
-
-          {/* Mode Safety Notice */}
-          <div style={{
-            padding: '6px 10px',
-            borderRadius: 'var(--radius-sm)',
-            background: isDemoMode ? 'rgba(168, 85, 247, 0.1)' : 'rgba(255, 77, 77, 0.1)',
-            border: `1px solid ${isDemoMode ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255, 77, 77, 0.25)'}`,
-            color: isDemoMode ? '#c084fc' : '#ff6b6b',
-            fontSize: '11px',
-            fontWeight: 600,
-            marginBottom: '12px'
-          }}>
-            {isDemoMode
-              ? '🧪 DEMO MODE: Paper transfer simulation only. No real keys or Solana broadcast.'
-              : '🔒 LIVE MODE: Transfers are disabled in Phase 1 and will fail closed safely.'}
-          </div>
-
-          {/* Keystore Unlock Password */}
-          {!isDemoMode && (
-            <div style={{ marginBottom: '16px' }}>
-              <label style={{ display: 'block', fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-                ENTER KEYSTORE PASSWORD TO SIGN
-              </label>
-              <input
-                type="password"
-                className="input-field"
-                placeholder="Local encryption password"
-                value={sendPassword}
-                onChange={(e) => setSendPassword(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleConfirmSend()}
-              />
-              {sendError && (
-                <div style={{ color: 'var(--accent-red)', fontSize: '11px', marginTop: '6px', fontWeight: 600 }}>
-                  ❌ {sendError}
-                </div>
-              )}
-            </div>
-          )}
-
-          {sendError && isDemoMode && (
-            <div style={{ color: 'var(--accent-red)', fontSize: '11px', marginBottom: '12px', fontWeight: 600 }}>
-              ❌ {sendError}
-            </div>
-          )}
-
-          <div className="modal-actions">
-            <button
-              className="modal-btn-cancel"
-              onClick={() => { setShowSendModal(false); setSendError(null); }}
-              disabled={isSending}
-            >
-              CANCEL
-            </button>
-            <button
-              className="modal-btn-confirm"
-              onClick={handleConfirmSend}
-              disabled={isSending}
-              style={{
-                background: isDemoMode ? 'linear-gradient(135deg, #a855f7, #6366f1)' : undefined
-              }}
-            >
-              {isSending
-                ? 'PROCESSING...'
-                : (isDemoMode ? '🧪 SIMULATE DEMO SEND' : '🔴 CONFIRM & SEND (FAILS CLOSED)')}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
+  const navTitleMap: Record<typeof currentNav, string> = {
+    home: 'Wallet Home',
+    trade: 'Trade & Swap',
+    orders: 'Limit Orders',
+    history: 'Activity',
   };
 
   return (
     <div className="wallet-shell">
       <div className="wallet-frame">
-        {/* Top Wallet Bar */}
-        <div className="wallet-top-bar">
-          <div
-            className="wallet-selector-pill"
-            onClick={() => setShowWalletModal(true)}
-            title="Click to switch or create wallets"
-          >
-            <div className="status-dot"></div>
-            <span>{activeWallet?.label || 'Trading Wallet'}</span>
-            <span style={{ color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
-              {activeWallet ? `${activeWallet.pubkey.slice(0, 4)}...${activeWallet.pubkey.slice(-4)}` : ''} · {rpcLatency}ms
-            </span>
+        {/* Desktop Left Navigation Rail */}
+        <aside className="desktop-sidebar" aria-label="Primary Navigation">
+          <div>
+            <div className="sidebar-brand">
+              <div className="sidebar-brand-mark">A</div>
+              <div className="sidebar-brand-text">
+                <span className="sidebar-brand-title">Axiom Wallet</span>
+                <span className="sidebar-brand-sub">Solana Desktop</span>
+              </div>
+            </div>
+
+            <nav className="sidebar-nav">
+              <button
+                className={`sidebar-nav-btn ${currentNav === 'home' ? 'active' : ''}`}
+                onClick={() => setCurrentNav('home')}
+              >
+                <span className="sidebar-nav-btn-left">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+                    <polyline points="9 22 9 12 15 12 15 22"/>
+                  </svg>
+                  <span>Home</span>
+                </span>
+              </button>
+
+              <button
+                className={`sidebar-nav-btn ${currentNav === 'trade' ? 'active' : ''}`}
+                onClick={() => {
+                  setCurrentNav('trade');
+                  setTradeViewMode('list');
+                }}
+              >
+                <span className="sidebar-nav-btn-left">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>
+                    <polyline points="16 7 22 7 22 13"/>
+                  </svg>
+                  <span>Trade</span>
+                </span>
+              </button>
+
+              <button
+                className={`sidebar-nav-btn ${currentNav === 'orders' ? 'active' : ''}`}
+                onClick={() => setCurrentNav('orders')}
+              >
+                <span className="sidebar-nav-btn-left">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                    <line x1="16" y1="13" x2="8" y2="13"/>
+                    <line x1="16" y1="17" x2="8" y2="17"/>
+                    <polyline points="10 9 9 9 8 9"/>
+                  </svg>
+                  <span>Orders</span>
+                </span>
+                {pendingSignatureRequests.length > 0 && (
+                  <span className="sidebar-badge">{pendingSignatureRequests.length}</span>
+                )}
+              </button>
+
+              <button
+                className={`sidebar-nav-btn ${currentNav === 'history' ? 'active' : ''}`}
+                onClick={() => setCurrentNav('history')}
+              >
+                <span className="sidebar-nav-btn-left">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10"/>
+                    <polyline points="12 6 12 12 16 14"/>
+                  </svg>
+                  <span>History</span>
+                </span>
+              </button>
+            </nav>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            {/* Explicit Trading Mode Switcher */}
+          <div className="sidebar-footer">
+            <div className="sidebar-network-row">
+              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span className={`status-dot ${isDemoMode ? 'demo' : ''}`} />
+                <span>{isDemoMode ? 'Paper Mode' : 'Mainnet'}</span>
+              </span>
+              <span>{rpcLatency}ms</span>
+            </div>
             <button
-              onClick={() => handleSetTradingMode(isDemoMode ? 'live' : 'demo')}
-              style={{
-                background: isDemoMode ? 'rgba(168, 85, 247, 0.18)' : 'rgba(255, 77, 77, 0.18)',
-                border: `1px solid ${isDemoMode ? '#c084fc' : '#ff6b6b'}`,
-                color: isDemoMode ? '#c084fc' : '#ff6b6b',
-                borderRadius: '12px',
-                padding: '3px 8px',
-                fontSize: '10px',
-                fontFamily: 'var(--font-mono)',
-                cursor: 'pointer',
-                fontWeight: 700,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-              }}
-              title={isDemoMode ? 'Currently in Demo Paper Mode. Click to switch to Live Mode.' : 'Currently in Live Mode (Fail-closed). Click to switch to Demo Paper Mode.'}
-            >
-              <span>{isDemoMode ? '🧪 DEMO' : '🔴 LIVE'}</span>
-            </button>
-
-            <button
-              onClick={() => {
-                if (!customRpcUrl.trim()) {
-                  setShowWalletModal(true);
-                } else {
-                  handleToggleCustomRpc(!customRpc);
-                }
-              }}
-              style={{
-                background: effectiveCustomRpcActive ? 'rgba(0, 240, 160, 0.12)' : 'rgba(255, 255, 255, 0.05)',
-                border: `1px solid ${effectiveCustomRpcActive ? 'var(--accent-green)' : 'var(--border-subtle)'}`,
-                color: effectiveCustomRpcActive ? 'var(--accent-green)' : 'var(--text-muted)',
-                borderRadius: '12px',
-                padding: '3px 8px',
-                fontSize: '10px',
-                fontFamily: 'var(--font-mono)',
-                cursor: 'pointer',
-                fontWeight: 600,
-              }}
-              title={
-                customRpcUrl.trim()
-                  ? `Click to toggle Custom RPC (${effectiveCustomRpcActive ? 'Active: 10 bps fee discount' : 'Inactive: 20 bps standard fee'})`
-                  : 'Click to configure Custom RPC URL in Settings to qualify for 10 bps fee discount'
-              }
-            >
-              {effectiveCustomRpcActive ? '⚡ Custom RPC (10 bps)' : '⚡ Default RPC (20 bps)'}
-            </button>
-            <button
-              className="icon-btn"
-              onClick={handleCopyWallet}
-              title="Copy Wallet Public Key"
-            >
-              {copySuccess ? '✓' : '⧉'}
-            </button>
-            <button
-              className="icon-btn"
+              className="wallet-selector-pill"
+              style={{ width: '100%', justifyContent: 'space-between' }}
               onClick={() => setShowWalletModal(true)}
-              title="Keystore & Settings"
+              title="Switch or manage wallets"
             >
-              ⚙
+              <span className="wallet-pill-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {activeWallet?.label || 'Wallet'}
+              </span>
+              <span className="wallet-pill-addr">
+                {activeWallet ? `${activeWallet.pubkey.slice(0, 4)}â€¦${activeWallet.pubkey.slice(-4)}` : 'None'}
+              </span>
             </button>
           </div>
-        </div>
+        </aside>
 
-        {/* Persistent Trading Mode Banner */}
-        <div style={{
-          padding: '6px 14px',
-          background: isDemoMode ? 'rgba(168, 85, 247, 0.12)' : 'rgba(255, 77, 77, 0.12)',
-          borderBottom: `1px solid ${isDemoMode ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255, 77, 77, 0.25)'}`,
-          color: isDemoMode ? '#c084fc' : '#ff6b6b',
-          fontSize: '10px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          fontWeight: 600,
-          fontFamily: 'var(--font-mono)',
-        }}>
-          <span>
-            {isDemoMode
-              ? '🧪 DEMO MODE — Paper trading only. No real keys or Solana broadcast.'
-              : '🔴 LIVE MODE — Real RPC balance. Trading fails closed safely.'}
-          </span>
-          <button
-            onClick={() => handleSetTradingMode(isDemoMode ? 'live' : 'demo')}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: isDemoMode ? '#e9d5ff' : '#fca5a5',
-              textDecoration: 'underline',
-              cursor: 'pointer',
-              fontSize: '10px',
-              fontFamily: 'inherit',
-            }}
-          >
-            {isDemoMode ? 'Switch to Live' : 'Switch to Demo'}
-          </button>
-        </div>
+        {/* Main Desktop Workspace */}
+        <div className="desktop-main">
+          {/* Top Wallet Bar */}
+          <div className="wallet-top-bar">
+            <div className="top-bar-left">
+              <h1 className="top-bar-page-title">{navTitleMap[currentNav]}</h1>
+              <button
+                className="wallet-selector-pill"
+                onClick={() => setShowWalletModal(true)}
+                title="Click to switch or create wallets"
+              >
+                <div className={`status-dot ${isDemoMode ? 'demo' : ''}`}></div>
+                <span className="wallet-pill-label">{activeWallet?.label || 'Wallet'}</span>
+                <span className="wallet-pill-addr">
+                  {activeWallet ? `${activeWallet.pubkey.slice(0, 4)}â€¦${activeWallet.pubkey.slice(-4)}` : ''} Â· {rpcLatency}ms
+                </span>
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" style={{marginLeft: '2px', opacity: 0.5}}>
+                  <path d="M2.5 4L5 6.5L7.5 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+              </button>
+            </div>
 
-        {/* Success toast if send completed */}
-        {sendSuccessMessage && (
-          <div style={{ padding: '8px 14px', background: 'rgba(0, 240, 160, 0.12)', borderBottom: '1px solid var(--accent-green)', color: 'var(--accent-green)', fontSize: '11px', textAlign: 'center', fontWeight: 600 }}>
-            ✓ {sendSuccessMessage}
+            <div className="top-bar-actions">
+              <button
+                className={`mode-badge ${isDemoMode ? 'demo' : 'live'}`}
+                onClick={() => handleSetTradingMode(isDemoMode ? 'live' : 'demo')}
+                title={isDemoMode ? 'Demo Paper Mode â€” click to switch to Live' : 'Live Mode â€” click to switch to Demo'}
+              >
+                {isDemoMode ? 'DEMO' : 'LIVE'}
+              </button>
+              <button
+                className={`rpc-badge ${effectiveCustomRpcActive ? 'custom' : ''}`}
+                onClick={() => {
+                  if (!customRpcUrl.trim()) {
+                    setShowWalletModal(true);
+                  } else {
+                    handleToggleCustomRpc(!customRpc);
+                  }
+                }}
+                title={
+                  customRpcUrl.trim()
+                    ? `Toggle Custom RPC (${effectiveCustomRpcActive ? '10 bps' : '20 bps'})`
+                    : 'Configure Custom RPC in Settings'
+                }
+              >
+                {effectiveCustomRpcActive ? 'âš¡ 10bps' : '20bps'}
+              </button>
+              <button
+                className="icon-btn"
+                onClick={handleCopyWallet}
+                title="Copy Wallet Address"
+                aria-label="Copy Wallet Address"
+              >
+                {copySuccess ? 'âœ“' : 'â§‰'}
+              </button>
+              <button
+                className="icon-btn"
+                onClick={() => setShowWalletModal(true)}
+                title="Settings"
+                aria-label="Wallet Settings"
+              >
+                âš™
+              </button>
+            </div>
           </div>
-        )}
 
-        {/* Scrollable Wallet Body */}
-        <div className="wallet-scroll-body">
-          {currentNav === 'home' && renderHomeScreen()}
-          {currentNav === 'trade' && renderTradeScreen()}
-          {currentNav === 'history' && renderHistoryScreen()}
+          {/* Compact Mode Banner */}
+          <div className={`mode-banner ${isDemoMode ? 'demo' : 'live'}`}>
+            <span>
+              {isDemoMode
+                ? 'Paper trading Â· No real transactions'
+                : 'Live mode Â· Fail-closed safety'}
+            </span>
+            <button
+              className="mode-banner-switch"
+              onClick={() => handleSetTradingMode(isDemoMode ? 'live' : 'demo')}
+            >
+              {isDemoMode ? 'Go Live' : 'Demo'}
+            </button>
+          </div>
+
+          {/* Success toast if send completed */}
+          {sendSuccessMessage && (
+            <div style={{ padding: '8px 14px', background: 'rgba(16, 185, 129, 0.12)', borderBottom: '1px solid var(--accent-green)', color: 'var(--accent-green)', fontSize: '11px', textAlign: 'center', fontWeight: 600 }}>
+              âœ“ {sendSuccessMessage}
+            </div>
+          )}
+
+          {/* Scrollable Wallet Body */}
+          <div className="wallet-scroll-body">
+            <div className="desktop-content-container">
+              {currentNav === 'home' && (
+                <HomeScreen
+                  isDemoMode={isDemoMode}
+                  activeWallet={activeWallet}
+                  isRefreshingBalance={isRefreshingBalance}
+                  totalPortfolioUsd={totalPortfolioUsd}
+                  walletBalance={walletBalance}
+                  liquidSolUsd={liquidSolUsd}
+                  solChange24h={solChange24h}
+                  holdings={holdings}
+                  totalTokensUsd={totalTokensUsd}
+                  solPriceUsd={solPriceUsd}
+                  tokens={tokens}
+                  effectiveCustomRpcActive={effectiveCustomRpcActive}
+                  homeTab={homeTab}
+                  setHomeTab={setHomeTab}
+                  homeTrendingFilter={homeTrendingFilter}
+                  setHomeTrendingFilter={setHomeTrendingFilter}
+                  setShowWalletModal={setShowWalletModal}
+                  handleAirdropTestSol={handleAirdropTestSol}
+                  updateWalletBalance={updateWalletBalance}
+                  setShowReceiveModal={setShowReceiveModal}
+                  setTradeViewMode={setTradeViewMode}
+                  setCurrentNav={setCurrentNav}
+                  setSendAsset={setSendAsset}
+                  setShowSendModal={setShowSendModal}
+                  handleOpenCoinDetail={handleOpenCoinDetail}
+                  handleTradeHolding={handleTradeHolding}
+                  handleSendHolding={handleSendHolding}
+                />
+              )}
+              {currentNav === 'trade' && renderTradeScreen()}
+              {currentNav === 'orders' && (
+                <OrdersScreen
+                  limitOrders={limitOrders}
+                  ordersFilter={ordersFilter}
+                  setOrdersFilter={setOrdersFilter}
+                  activeWallet={activeWallet}
+                  limitSignerUnlocked={limitSignerUnlocked}
+                  limitOrdersError={limitOrdersError}
+                  handleLockLimitSigner={handleLockLimitSigner}
+                  setLimitUnlockError={setLimitUnlockError}
+                  setLimitUnlockPassword={setLimitUnlockPassword}
+                  setShowLimitUnlockModal={setShowLimitUnlockModal}
+                  activeLimitModeTab={activeLimitModeTab}
+                  setActiveLimitModeTab={setActiveLimitModeTab}
+                  isHeartbeatActive={isHeartbeatActive}
+                  pendingSignatureRequests={pendingSignatureRequests}
+                  handleOpenLocalSignModal={handleOpenLocalSignModal}
+                  mode2DedicatedWallet={mode2DedicatedWallet}
+                  mode2BalanceSol={mode2BalanceSol}
+                  isProvisioningMode2={isProvisioningMode2}
+                  handleProvisionMode2Wallet={handleProvisionMode2Wallet}
+                  handleFetchMode2Audit={handleFetchMode2Audit}
+                  handleRevokeMode2Authority={handleRevokeMode2Authority}
+                  setNewOrderError={setNewOrderError}
+                  setShowCreateOrderModal={setShowCreateOrderModal}
+                  handleCancelLimitOrder={handleCancelLimitOrder}
+                />
+              )}
+              {currentNav === 'history' && (
+          <HistoryScreen orderHistory={orderHistory} isDemoMode={isDemoMode} />
+        )}
+            </div>
+          </div>
         </div>
 
         {/* Bottom Navigation Dock */}
@@ -4082,7 +3369,10 @@ export default function App() {
             className={`bottom-nav-btn ${currentNav === 'home' ? 'active' : ''}`}
             onClick={() => setCurrentNav('home')}
           >
-            <span className="bottom-nav-icon">🏠</span>
+            <svg className="bottom-nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+              <polyline points="9 22 9 12 15 12 15 22"/>
+            </svg>
             <span>Home</span>
           </button>
           <button
@@ -4092,15 +3382,51 @@ export default function App() {
               setTradeViewMode('list');
             }}
           >
-            <span className="bottom-nav-icon">📈</span>
+            <svg className="bottom-nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/>
+              <polyline points="16 7 22 7 22 13"/>
+            </svg>
             <span>Trade</span>
+          </button>
+          <button
+            className={`bottom-nav-btn ${currentNav === 'orders' ? 'active' : ''}`}
+            onClick={() => setCurrentNav('orders')}
+            style={{ position: 'relative' }}
+          >
+            <svg className="bottom-nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="16" y1="13" x2="8" y2="13"/>
+              <line x1="16" y1="17" x2="8" y2="17"/>
+              <polyline points="10 9 9 9 8 9"/>
+            </svg>
+            <span>Orders</span>
+            {pendingSignatureRequests.length > 0 && (
+              <span style={{
+                position: 'absolute',
+                top: '4px',
+                right: '16px',
+                background: '#a855f7',
+                color: '#fff',
+                fontSize: '9px',
+                fontWeight: 800,
+                padding: '1px 5px',
+                borderRadius: '8px',
+                border: '1px solid #c084fc'
+              }}>
+                {pendingSignatureRequests.length}
+              </span>
+            )}
           </button>
           <button
             className={`bottom-nav-btn ${currentNav === 'history' ? 'active' : ''}`}
             onClick={() => setCurrentNav('history')}
           >
-            <span className="bottom-nav-icon">📜</span>
-            <span>History</span>
+            <svg className="bottom-nav-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <polyline points="12 6 12 12 16 14"/>
+            </svg>
+            <span>Activity</span>
           </button>
         </div>
 
@@ -4131,7 +3457,7 @@ export default function App() {
                       style={{ background: 'var(--bg-tertiary)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }}
                       onClick={handleCopyWallet}
                     >
-                      {copySuccess ? '✓ COPIED' : 'COPY PUBKEY'}
+                      {copySuccess ? 'âœ“ COPIED' : 'COPY PUBKEY'}
                     </button>
                     <button
                       className="search-btn"
@@ -4148,7 +3474,7 @@ export default function App() {
                       className="search-btn"
                       style={{ textDecoration: 'none', display: 'flex', alignItems: 'center' }}
                     >
-                      SOLSCAN ↗
+                      SOLSCAN â†—
                     </a>
                   </div>
                 </div>
@@ -4183,7 +3509,7 @@ export default function App() {
                         >
                           <div>
                             <div style={{ fontSize: '12px', fontWeight: 700, color: isSelected ? 'var(--accent-green)' : 'var(--text-main)' }}>
-                              {w.label} {isSelected ? '✓ (Active)' : ''}
+                              {w.label} {isSelected ? 'âœ“ (Active)' : ''}
                             </div>
                             <div style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>
                               {w.pubkey.slice(0, 8)}...{w.pubkey.slice(-8)}
@@ -4218,7 +3544,7 @@ export default function App() {
               }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '15px' }}>⚡</span>
+                    <span style={{ fontSize: '15px' }}>âš¡</span>
                     <div>
                       <div style={{ fontWeight: 700, fontSize: '12px', color: autoApprove ? 'var(--accent-green)' : 'var(--text-main)' }}>
                         Auto-Approval For Trades
@@ -4249,7 +3575,7 @@ export default function App() {
                 {autoApprove && (
                   <div style={{ background: 'rgba(0, 240, 160, 0.08)', borderRadius: '6px', padding: '8px 10px', marginTop: '8px', border: '1px solid rgba(0, 240, 160, 0.2)' }}>
                     <div style={{ fontSize: '10px', color: 'var(--accent-green)', fontWeight: 600, marginBottom: '2px' }}>
-                      ✓ 1-Click Fast Execution Active
+                      âœ“ 1-Click Fast Execution Active
                     </div>
                     <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
                       Orders execute immediately with cached session key. Keystore remains encrypted on disk (Argon2id + AES-256-GCM).
@@ -4291,7 +3617,7 @@ export default function App() {
               }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '15px' }}>⚡</span>
+                    <span style={{ fontSize: '15px' }}>âš¡</span>
                     <div>
                       <div style={{ fontWeight: 700, fontSize: '12px', color: effectiveCustomRpcActive ? 'var(--accent-green)' : 'var(--text-main)' }}>
                         Custom Solana RPC Endpoint
@@ -4333,7 +3659,7 @@ export default function App() {
                     Platform Fee: <strong style={{ color: effectiveCustomRpcActive ? 'var(--accent-green)' : 'var(--accent-cyan)' }}>{effectiveCustomRpcActive ? '10 bps (0.10% - User RPC discount)' : '20 bps (0.20% - Standard)'}</strong>
                   </span>
                   <span>
-                    {effectiveCustomRpcActive ? '⚡ Custom RPC Active' : '🌐 Public RPC (api.mainnet-beta.solana.com)'}
+                    {effectiveCustomRpcActive ? 'âš¡ Custom RPC Active' : 'ðŸŒ Public RPC (api.mainnet-beta.solana.com)'}
                   </span>
                 </div>
               </div>
@@ -4403,14 +3729,14 @@ export default function App() {
             <div className="modal-content" style={{ width: '480px' }}>
               <div className="modal-header">
                 <span className="modal-title">
-                  {isDemoMode ? '🧪 Demo Paper Trade Preview' : 'Authorize Local Transaction'}
+                  {isDemoMode ? 'ðŸ§ª Demo Paper Trade Preview' : 'Authorize Local Transaction'}
                 </span>
                 <span className="modal-badge" style={{
                   background: isDemoMode ? 'rgba(168, 85, 247, 0.2)' : 'rgba(255, 77, 77, 0.2)',
                   color: isDemoMode ? '#c084fc' : '#ff6b6b',
                   border: `1px solid ${isDemoMode ? '#c084fc' : '#ff6b6b'}`
                 }}>
-                  {isDemoMode ? 'PAPER SIMULATION' : '🔒 LIVE FAIL-CLOSED'}
+                  {isDemoMode ? 'PAPER SIMULATION' : 'ðŸ”’ LIVE FAIL-CLOSED'}
                 </span>
               </div>
 
@@ -4434,7 +3760,7 @@ export default function App() {
                     style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
                   >
                     <span>CA: {selectedToken.mint.slice(0, 10)}...{selectedToken.mint.slice(-8)}</span>
-                    <span style={{ color: 'var(--accent-cyan)' }}>{caCopied ? '✓' : '⎘'}</span>
+                    <span style={{ color: 'var(--accent-cyan)' }}>{caCopied ? 'âœ“' : 'âŽ˜'}</span>
                   </div>
                 </div>
                 <span className={`dex-tag ${selectedToken.dexId}`}>
@@ -4459,13 +3785,17 @@ export default function App() {
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>{tradePreview.side === 'buy' ? 'Spend Amount:' : 'Tokens To Sell:'}</span>
                   <span style={{ color: 'var(--accent-green)', fontWeight: 700 }}>
-                    {tradePreview.side === 'buy' ? `${(tradePreview.input_amount_atomic / 1e9).toFixed(4)} SOL` : `${(tradePreview.input_amount_atomic / 1e6).toLocaleString()} ${selectedToken.symbol}`}
+                    {tradePreview.side === 'buy'
+                      ? `${(tradePreview.input_amount_atomic / 1e9).toFixed(4)} SOL`
+                      : `${formatTokenAmount(tradePreview.input_amount_atomic / Math.pow(10, selectedToken.decimals ?? 6), selectedToken.decimals)} ${selectedToken.symbol}`}
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>Min Output:</span>
                   <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
-                    {tradePreview.side === 'buy' ? `${(tradePreview.minimum_output_atomic / 1e6).toLocaleString(undefined, { maximumFractionDigits: 0 })} ${selectedToken.symbol}` : `${(tradePreview.minimum_output_atomic / 1e9).toFixed(6)} SOL`}
+                    {tradePreview.side === 'buy'
+                      ? `${formatTokenAmount(tradePreview.minimum_output_atomic / Math.pow(10, selectedToken.decimals ?? 6), selectedToken.decimals)} ${selectedToken.symbol}`
+                      : `${(tradePreview.minimum_output_atomic / 1e9).toFixed(6)} SOL`}
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -4490,7 +3820,7 @@ export default function App() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>Compute Budget:</span>
-                  <span>{tradePreview.compute_unit_limit.toLocaleString()} CU @ {tradePreview.priority_fee_micro_lamports.toLocaleString()} µ-lamports</span>
+                  <span>{tradePreview.compute_unit_limit.toLocaleString()} CU @ {tradePreview.priority_fee_micro_lamports.toLocaleString()} Âµ-lamports</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>Slippage Limit:</span>
@@ -4508,7 +3838,7 @@ export default function App() {
               {isDemoMode ? (
                 <div style={{ background: 'rgba(168, 85, 247, 0.08)', border: '1px solid rgba(168, 85, 247, 0.25)', borderRadius: 'var(--radius-sm)', padding: '8px 10px', marginBottom: '16px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
                   <div style={{ color: '#c084fc', fontWeight: 700, marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span>🧪 Demo Paper Simulation Mode</span>
+                    <span>ðŸ§ª Demo Paper Simulation Mode</span>
                   </div>
                   <div style={{ color: 'var(--text-muted)', fontSize: '10px', lineHeight: 1.4 }}>
                     This is a paper trade simulation. Keystore keys are NOT accessed and no transactions are broadcast to Solana.
@@ -4517,7 +3847,7 @@ export default function App() {
               ) : (
                 <div style={{ background: 'rgba(255, 77, 77, 0.08)', border: '1px solid rgba(255, 77, 77, 0.25)', borderRadius: 'var(--radius-sm)', padding: '8px 10px', marginBottom: '16px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
                   <div style={{ color: '#ff6b6b', fontWeight: 700, marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                    <span>🔒 Live Execution Locked (Phase 1 Fail-Closed)</span>
+                    <span>ðŸ”’ Live Execution Locked (Phase 1 Fail-Closed)</span>
                   </div>
                   <div style={{ color: 'var(--text-muted)', fontSize: '10px', lineHeight: 1.4 }}>
                     Live on-chain execution is not implemented yet. Attempting to execute will fail closed safely without signing or submitting any transaction.
@@ -4528,7 +3858,7 @@ export default function App() {
               {tradePreview.warnings && tradePreview.warnings.length > 0 && (
                 <div style={{ background: 'rgba(255, 183, 3, 0.1)', border: '1px solid var(--accent-amber)', borderRadius: 'var(--radius-sm)', padding: '8px 10px', marginBottom: '16px', fontSize: '11px' }}>
                   {tradePreview.warnings.map((w, idx) => (
-                    <div key={idx} style={{ color: 'var(--accent-amber)' }}>⚠️ {w}</div>
+                    <div key={idx} style={{ color: 'var(--accent-amber)' }}>âš ï¸ {w}</div>
                   ))}
                 </div>
               )}
@@ -4553,7 +3883,7 @@ export default function App() {
                   />
                   {signingError && (
                     <div style={{ color: 'var(--accent-red)', fontSize: '12px', marginTop: '6px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span>❌</span>
+                      <span>âŒ</span>
                       <span>{signingError}</span>
                     </div>
                   )}
@@ -4564,14 +3894,14 @@ export default function App() {
               {isDemoMode && (
                 <div style={{ marginBottom: '16px', padding: '10px', background: 'rgba(168, 85, 247, 0.05)', borderRadius: 'var(--radius-sm)', border: '1px dashed rgba(168, 85, 247, 0.3)' }}>
                   <div style={{ fontSize: '11px', color: '#c084fc', fontWeight: 700, marginBottom: '2px' }}>
-                    🧪 Keystore Credentials Protected
+                    ðŸ§ª Keystore Credentials Protected
                   </div>
                   <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
                     Demo mode does not access your encrypted keystore. Click below to simulate the paper trade.
                   </div>
                   {signingError && (
                     <div style={{ color: 'var(--accent-red)', fontSize: '12px', marginTop: '6px', fontWeight: 600 }}>
-                      ❌ {signingError}
+                      âŒ {signingError}
                     </div>
                   )}
                 </div>
@@ -4595,7 +3925,7 @@ export default function App() {
                 >
                   {isSigning
                     ? 'PROCESSING...'
-                    : (isDemoMode ? '🧪 EXECUTE PAPER TRADE (DEMO)' : '🔴 UNLOCK & EXECUTE (FAIL-CLOSED)')}
+                    : (isDemoMode ? 'ðŸ§ª EXECUTE PAPER TRADE (DEMO)' : 'ðŸ”´ UNLOCK & EXECUTE (FAIL-CLOSED)')}
                 </button>
               </div>
             </div>
@@ -4620,8 +3950,8 @@ export default function App() {
                   border: `1px solid ${swapValidationResult.is_valid && swapValidationResult.is_simulated ? 'var(--accent-green)' : 'var(--accent-red)'}`
                 }}>
                   {swapValidationResult.is_valid && swapValidationResult.is_simulated
-                    ? '✅ VALIDATED & SIMULATED'
-                    : '❌ VALIDATION FAILED'}
+                    ? 'âœ… VALIDATED & SIMULATED'
+                    : 'âŒ VALIDATION FAILED'}
                 </span>
               </div>
 
@@ -4654,7 +3984,7 @@ export default function App() {
               {/* Validation Errors or Warnings if any */}
               {swapValidationResult.validation_errors.length > 0 && (
                 <div style={{ background: 'rgba(239, 68, 68, 0.1)', border: '1px solid var(--accent-red)', borderRadius: 'var(--radius-sm)', padding: '10px 12px', marginBottom: '14px', fontSize: '11px' }}>
-                  <div style={{ fontWeight: 700, color: 'var(--accent-red)', marginBottom: '4px' }}>❌ Validation Failures Detected:</div>
+                  <div style={{ fontWeight: 700, color: 'var(--accent-red)', marginBottom: '4px' }}>âŒ Validation Failures Detected:</div>
                   <ul style={{ margin: 0, paddingLeft: '16px', color: 'var(--accent-red)' }}>
                     {swapValidationResult.validation_errors.map((err, i) => (
                       <li key={i}>{err}</li>
@@ -4666,7 +3996,7 @@ export default function App() {
               {swapValidationResult.validation_warnings.length > 0 && (
                 <div style={{ background: 'rgba(255, 183, 3, 0.1)', border: '1px solid var(--accent-amber)', borderRadius: 'var(--radius-sm)', padding: '8px 12px', marginBottom: '14px', fontSize: '11px' }}>
                   {swapValidationResult.validation_warnings.map((w, idx) => (
-                    <div key={idx} style={{ color: 'var(--accent-amber)' }}>⚠️ {w}</div>
+                    <div key={idx} style={{ color: 'var(--accent-amber)' }}>âš ï¸ {w}</div>
                   ))}
                 </div>
               )}
@@ -4710,7 +4040,7 @@ export default function App() {
                       {swapValidationResult.review_summary.platform_fee_display}
                     </span>
                     <div style={{ fontSize: '9px', color: 'var(--accent-green)', fontFamily: 'var(--font-mono)' }}>
-                      ✓ Verified Native Treasury: {swapValidationResult.candidate.summary.platform_fee_recipient.slice(0, 4)}...{swapValidationResult.candidate.summary.platform_fee_recipient.slice(-4)}
+                      âœ“ Verified Native Treasury: {swapValidationResult.candidate.summary.platform_fee_recipient.slice(0, 4)}...{swapValidationResult.candidate.summary.platform_fee_recipient.slice(-4)}
                     </div>
                   </div>
                 </div>
@@ -4744,8 +4074,8 @@ export default function App() {
                   <span>RPC Read-Only Simulation:</span>
                   <span style={{ color: 'var(--accent-green)', fontWeight: 600 }}>
                     {swapValidationResult.is_simulated
-                      ? `✓ Succeeded (${swapValidationResult.simulation_units_consumed?.toLocaleString() || 0} CU consumed)`
-                      : '❌ Simulation Failed'}
+                      ? `âœ“ Succeeded (${swapValidationResult.simulation_units_consumed?.toLocaleString() || 0} CU consumed)`
+                      : 'âŒ Simulation Failed'}
                   </span>
                 </div>
               </div>
@@ -4755,7 +4085,7 @@ export default function App() {
                 <div style={{ marginBottom: '14px', background: 'rgba(0, 0, 0, 0.25)', borderRadius: 'var(--radius-sm)', padding: '10px 12px' }}>
                   <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '8px', display: 'flex', justifyContent: 'space-between' }}>
                     <span>COMPILED INSTRUCTIONS ({swapValidationResult.candidate_summary.instructions.length})</span>
-                    <span style={{ fontSize: '9px', color: 'var(--accent-green)' }}>✓ All Programs Allowlisted</span>
+                    <span style={{ fontSize: '9px', color: 'var(--accent-green)' }}>âœ“ All Programs Allowlisted</span>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     {swapValidationResult.candidate_summary.instructions.map((ix, idx) => {
@@ -4770,7 +4100,7 @@ export default function App() {
                               onClick={() => setExpandedInstructions((prev) => ({ ...prev, [idx]: !isExpanded }))}
                               style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', fontSize: '9px' }}
                             >
-                              {isExpanded ? 'Hide Accounts ▲' : `View Accounts (${ix.accounts.length}) ▼`}
+                              {isExpanded ? 'Hide Accounts â–²' : `View Accounts (${ix.accounts.length}) â–¼`}
                             </button>
                           </div>
                           <div style={{ color: 'var(--text-main)', marginTop: '2px', fontFamily: 'var(--font-mono)' }}>
@@ -4810,8 +4140,8 @@ export default function App() {
                     onClick={() => setShowSimLogs(!showSimLogs)}
                     style={{ fontSize: '10px', color: 'var(--text-dim)', cursor: 'pointer', userSelect: 'none', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
                   >
-                    <span>📜 RPC Simulation Execution Logs ({swapValidationResult.simulation_logs.length} lines)</span>
-                    <span>{showSimLogs ? '▲ Hide' : '▼ Expand'}</span>
+                    <span>ðŸ“œ RPC Simulation Execution Logs ({swapValidationResult.simulation_logs.length} lines)</span>
+                    <span>{showSimLogs ? 'â–² Hide' : 'â–¼ Expand'}</span>
                   </div>
                   {showSimLogs && (
                     <div style={{ marginTop: '6px', maxHeight: '120px', overflowY: 'auto', background: 'rgba(0, 0, 0, 0.5)', padding: '6px 8px', borderRadius: '4px', fontFamily: 'var(--font-mono)', fontSize: '9px', color: '#94a3b8' }}>
@@ -4829,7 +4159,7 @@ export default function App() {
                   {liveSubmissionResult.status === 'confirmed' && (
                     <div style={{ background: 'rgba(74, 222, 128, 0.12)', border: '1px solid var(--accent-green)', borderRadius: 'var(--radius-sm)', padding: '14px', marginBottom: '14px' }}>
                       <div style={{ color: 'var(--accent-green)', fontWeight: 800, fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span>✅ TRANSACTION CONFIRMED ON SOLANA MAINNET</span>
+                        <span>âœ… TRANSACTION CONFIRMED ON SOLANA MAINNET</span>
                       </div>
                       <div style={{ marginTop: '8px', fontSize: '11px', color: 'var(--text-main)', fontFamily: 'var(--font-mono)', display: 'flex', flexDirection: 'column', gap: '3px' }}>
                         {liveSubmissionResult.slot && <div>Block Slot: {liveSubmissionResult.slot}</div>}
@@ -4848,7 +4178,7 @@ export default function App() {
                             rel="noreferrer"
                             style={{ color: 'var(--accent-cyan)', textDecoration: 'underline', fontSize: '11px', fontWeight: 700 }}
                           >
-                            🔍 View Confirmed Transaction on Solscan ↗
+                            ðŸ” View Confirmed Transaction on Solscan â†—
                           </a>
                         </div>
                       )}
@@ -4858,7 +4188,7 @@ export default function App() {
                   {liveSubmissionResult.status === 'failed' && (
                     <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid var(--accent-red)', borderRadius: 'var(--radius-sm)', padding: '14px', marginBottom: '14px' }}>
                       <div style={{ color: 'var(--accent-red)', fontWeight: 800, fontSize: '13px' }}>
-                        ❌ TRANSACTION EXECUTION FAILED
+                        âŒ TRANSACTION EXECUTION FAILED
                       </div>
                       <div style={{ marginTop: '6px', fontSize: '11px', color: '#ff8585', fontFamily: 'var(--font-mono)' }}>
                         {liveSubmissionResult.error || 'Execution was rejected by the cluster or failed preflight simulation.'}
@@ -4876,7 +4206,7 @@ export default function App() {
                             rel="noreferrer"
                             style={{ color: 'var(--accent-cyan)', textDecoration: 'underline', fontSize: '11px' }}
                           >
-                            View Details on Solscan ↗
+                            View Details on Solscan â†—
                           </a>
                         </div>
                       )}
@@ -4889,7 +4219,7 @@ export default function App() {
                   {liveSubmissionResult.status === 'expired' && (
                     <div style={{ background: 'rgba(255, 183, 3, 0.12)', border: '1px solid var(--accent-amber)', borderRadius: 'var(--radius-sm)', padding: '14px', marginBottom: '14px' }}>
                       <div style={{ color: 'var(--accent-amber)', fontWeight: 800, fontSize: '13px' }}>
-                        ⌛ TRANSACTION EXPIRED
+                        âŒ› TRANSACTION EXPIRED
                       </div>
                       <div style={{ marginTop: '6px', fontSize: '11px', color: 'var(--text-main)' }}>
                         {liveSubmissionResult.error || 'Transaction blockhash expired without landing on cluster.'}
@@ -4905,7 +4235,7 @@ export default function App() {
                             rel="noreferrer"
                             style={{ color: 'var(--accent-cyan)', textDecoration: 'underline', fontSize: '11px' }}
                           >
-                            Check on Solscan ↗
+                            Check on Solscan â†—
                           </a>
                         </div>
                       )}
@@ -4915,7 +4245,7 @@ export default function App() {
                   {liveSubmissionResult.status === 'unknown' && (
                     <div style={{ background: 'rgba(234, 179, 8, 0.12)', border: '1px solid #eab308', borderRadius: 'var(--radius-sm)', padding: '14px', marginBottom: '14px' }}>
                       <div style={{ color: '#eab308', fontWeight: 800, fontSize: '13px' }}>
-                        ⚠️ TRANSACTION STATUS UNRESOLVED / PENDING
+                        âš ï¸ TRANSACTION STATUS UNRESOLVED / PENDING
                       </div>
                       <div style={{ marginTop: '6px', fontSize: '11px', color: 'var(--text-main)' }}>
                         {liveSubmissionResult.error}
@@ -4928,7 +4258,7 @@ export default function App() {
                             rel="noreferrer"
                             style={{ color: 'var(--accent-cyan)', textDecoration: 'underline', fontSize: '11px' }}
                           >
-                            Check Transaction on Solscan ↗
+                            Check Transaction on Solscan â†—
                           </a>
                         </div>
                       )}
@@ -4938,7 +4268,7 @@ export default function App() {
                           disabled={isSubmittingLiveSwap}
                           style={{ padding: '6px 14px', background: '#eab308', color: '#000', fontWeight: 700, borderRadius: '4px', border: 'none', cursor: 'pointer', fontSize: '11px' }}
                         >
-                          {isSubmittingLiveSwap ? 'Checking Status...' : '🔄 Re-check On-Chain Status'}
+                          {isSubmittingLiveSwap ? 'Checking Status...' : 'ðŸ”„ Re-check On-Chain Status'}
                         </button>
                       </div>
                     </div>
@@ -4952,7 +4282,7 @@ export default function App() {
                       <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', padding: '12px 14px', marginBottom: '8px' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                           <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-main)' }}>
-                            🔑 Authorize & Sign Transaction
+                            ðŸ”‘ Authorize & Sign Transaction
                           </span>
                           <span style={{ fontSize: '10px', color: 'var(--accent-cyan)', fontFamily: 'var(--font-mono)' }}>
                             Cluster: Mainnet-Beta
@@ -5004,7 +4334,7 @@ export default function App() {
                     ) : (
                       <div style={{ background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: 'var(--radius-sm)', padding: '10px 12px', marginBottom: '8px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
                         <div style={{ color: '#ff6b6b', fontWeight: 700, marginBottom: '2px' }}>
-                          🔒 Signing Blocked Due to Validation Failure
+                          ðŸ”’ Signing Blocked Due to Validation Failure
                         </div>
                         <div style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
                           The candidate transaction failed client-side security checks or RPC simulation. Execution is refused to protect your funds.
@@ -5061,8 +4391,8 @@ export default function App() {
                       {isSubmittingLiveSwap
                         ? 'SIGNING & SUBMITTING...'
                         : (!swapValidationResult.is_valid || !swapValidationResult.is_simulated)
-                          ? '❌ VALIDATION FAILED'
-                          : '🚀 SIGN & SUBMIT TO SOLANA'}
+                          ? 'âŒ VALIDATION FAILED'
+                          : 'ðŸš€ SIGN & SUBMIT TO SOLANA'}
                     </button>
                   </>
                 )}
@@ -5077,15 +4407,15 @@ export default function App() {
           <div className="modal-backdrop">
             <div className="modal-content" style={{ width: '420px', textAlign: 'center' }}>
               <div className="success-modal-icon" style={{ background: isDemoMode ? 'rgba(168, 85, 247, 0.2)' : undefined, color: isDemoMode ? '#c084fc' : undefined }}>
-                {isDemoMode ? '🧪' : '✓'}
+                {isDemoMode ? 'ðŸ§ª' : 'âœ“'}
               </div>
               <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text-main)', marginBottom: '4px' }}>
                 {isDemoMode
-                  ? (tradeSuccessModal.type === 'buy' ? '🧪 Demo Buy Simulated!' : '🧪 Demo Sell Simulated!')
-                  : (tradeSuccessModal.type === 'buy' ? '🎉 Buy Order Confirmed!' : '🎉 Sell Order Confirmed!')}
+                  ? (tradeSuccessModal.type === 'buy' ? 'ðŸ§ª Demo Buy Simulated!' : 'ðŸ§ª Demo Sell Simulated!')
+                  : (tradeSuccessModal.type === 'buy' ? 'ðŸŽ‰ Buy Order Confirmed!' : 'ðŸŽ‰ Sell Order Confirmed!')}
               </div>
               <div style={{ fontSize: '11px', color: isDemoMode ? '#c084fc' : 'var(--accent-green)', fontFamily: 'var(--font-mono)', marginBottom: '16px' }}>
-                {isDemoMode ? 'PAPER SIMULATION COMPLETED LOCALLY · NO ON-CHAIN TX' : 'SOLANA TRANSACTION CONFIRMED LOCALLY'}
+                {isDemoMode ? 'PAPER SIMULATION COMPLETED LOCALLY Â· NO ON-CHAIN TX' : 'SOLANA TRANSACTION CONFIRMED LOCALLY'}
               </div>
 
               <div className="success-stat-box">
@@ -5097,8 +4427,11 @@ export default function App() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: 'var(--text-muted)' }}>Tokens {tradeSuccessModal.type === 'buy' ? 'Received' : 'Sold'}:</span>
-                  <span style={{ fontWeight: 700, color: 'var(--text-main)' }}>
-                    {tradeSuccessModal.amountTokens.toLocaleString(undefined, { maximumFractionDigits: 0 })} {tradeSuccessModal.symbol}
+                  <span
+                    style={{ fontWeight: 700, color: 'var(--text-main)' }}
+                    title={`Exact: ${formatExactTokenAmount(tradeSuccessModal.amountTokens, tradeSuccessModal.decimals)} ${tradeSuccessModal.symbol}${tradeSuccessModal.rawAmountAtomic ? ` (${tradeSuccessModal.rawAmountAtomic} atomic units)` : ''}`}
+                  >
+                    {formatTokenAmount(tradeSuccessModal.amountTokens, tradeSuccessModal.decimals)} {tradeSuccessModal.symbol}
                   </span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -5119,7 +4452,7 @@ export default function App() {
                       borderRadius: '4px',
                       fontSize: '11px'
                     }}>
-                      ⚡ {tradeSuccessModal.executionMs < 1000 ? `${tradeSuccessModal.executionMs}ms` : `${(tradeSuccessModal.executionMs / 1000).toFixed(2)}s`}
+                      âš¡ {tradeSuccessModal.executionMs < 1000 ? `${tradeSuccessModal.executionMs}ms` : `${(tradeSuccessModal.executionMs / 1000).toFixed(2)}s`}
                     </span>
                   </div>
                 )}
@@ -5136,7 +4469,7 @@ export default function App() {
                       rel="noreferrer"
                       style={{ color: 'var(--accent-cyan)', textDecoration: 'underline', fontSize: '11px' }}
                     >
-                      {tradeSuccessModal.signature.slice(0, 8)}...{tradeSuccessModal.signature.slice(-6)} ↗
+                      {tradeSuccessModal.signature.slice(0, 8)}...{tradeSuccessModal.signature.slice(-6)} â†—
                     </a>
                   )}
                 </div>
@@ -5172,9 +4505,155 @@ export default function App() {
         )}
 
         {/* Receive & Send Modals */}
-        {renderReceiveModal()}
-        {renderSendModal()}
+        <ReceiveModal
+          show={showReceiveModal}
+          activeWallet={activeWallet}
+          copySuccess={copySuccess}
+          onClose={() => setShowReceiveModal(false)}
+          onCopyWallet={handleCopyWallet}
+        />
+        <SendModal
+          show={showSendModal}
+          activeWallet={activeWallet}
+          sendAsset={sendAsset}
+          setSendAsset={setSendAsset}
+          holdings={holdings}
+          walletBalance={walletBalance}
+          sendRecipient={sendRecipient}
+          setSendRecipient={setSendRecipient}
+          sendAmount={sendAmount}
+          setSendAmount={setSendAmount}
+          isDemoMode={isDemoMode}
+          sendPassword={sendPassword}
+          setSendPassword={setSendPassword}
+          sendError={sendError}
+          isSending={isSending}
+          onClose={() => {
+            setShowSendModal(false);
+            setSendError(null);
+          }}
+          onConfirmSend={handleConfirmSend}
+        />
+
+        {/* Limit Orders Modals (Phase 2) */}
+        {showLimitUnlockModal && activeWallet && (
+          <div className="modal-overlay" onClick={() => !isUnlockingLimitSigner && setShowLimitUnlockModal(false)}>
+            <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '420px' }}>
+              <div className="modal-header">
+                <h3>ðŸ”“ Unlock Limit-Order Signer</h3>
+                <button
+                  className="modal-close"
+                  onClick={() => setShowLimitUnlockModal(false)}
+                  disabled={isUnlockingLimitSigner}
+                >
+                  Ã—
+                </button>
+              </div>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '12px', lineHeight: 1.45 }}>
+                Unlocks your local keystore in memory to authenticate limit-order heartbeats, order listing, creation, and cancellation for{' '}
+                <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
+                  {activeWallet.pubkey.slice(0, 6)}â€¦{activeWallet.pubkey.slice(-6)}
+                </span>.
+              </div>
+              <div style={{ marginBottom: '14px' }}>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>
+                  Keystore Password
+                </label>
+                <input
+                  type="password"
+                  className="trade-input"
+                  value={limitUnlockPassword}
+                  onChange={(e) => setLimitUnlockPassword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isUnlockingLimitSigner) {
+                      handleUnlockLimitSigner();
+                    }
+                  }}
+                  placeholder="Your local keystore password"
+                  style={{ width: '100%' }}
+                  autoFocus
+                />
+              </div>
+              {limitUnlockError && (
+                <div style={{ color: 'var(--accent-red)', fontSize: '11px', marginBottom: '12px' }}>
+                  âš ï¸ {limitUnlockError}
+                </div>
+              )}
+              <div className="modal-actions">
+                <button
+                  className="modal-btn-cancel"
+                  onClick={() => setShowLimitUnlockModal(false)}
+                  disabled={isUnlockingLimitSigner}
+                >
+                  CANCEL
+                </button>
+                <button
+                  className="modal-btn-confirm"
+                  onClick={handleUnlockLimitSigner}
+                  disabled={isUnlockingLimitSigner}
+                >
+                  {isUnlockingLimitSigner ? 'UNLOCKING...' : 'UNLOCK SESSION'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        <CreateOrderModal
+          holdings={holdings}
+          showCreateOrderModal={showCreateOrderModal}
+          setShowCreateOrderModal={setShowCreateOrderModal}
+          newOrderMode={newOrderMode}
+          setNewOrderMode={setNewOrderMode}
+          newOrderType={newOrderType}
+          setNewOrderType={setNewOrderType}
+          newOrderMint={newOrderMint}
+          setNewOrderMint={setNewOrderMint}
+          newOrderPool={newOrderPool}
+          setNewOrderPool={setNewOrderPool}
+          newOrderInputAmount={newOrderInputAmount}
+          setNewOrderInputAmount={setNewOrderInputAmount}
+          newOrderTargetPrice={newOrderTargetPrice}
+          setNewOrderTargetPrice={setNewOrderTargetPrice}
+          newOrderMinOutput={newOrderMinOutput}
+          setNewOrderMinOutput={setNewOrderMinOutput}
+          newOrderTpPrice={newOrderTpPrice}
+          setNewOrderTpPrice={setNewOrderTpPrice}
+          newOrderTpMinOutput={newOrderTpMinOutput}
+          setNewOrderTpMinOutput={setNewOrderTpMinOutput}
+          newOrderSlTriggerPrice={newOrderSlTriggerPrice}
+          setNewOrderSlTriggerPrice={setNewOrderSlTriggerPrice}
+          newOrderSlFloorOutput={newOrderSlFloorOutput}
+          setNewOrderSlFloorOutput={setNewOrderSlFloorOutput}
+          newOrderSlippageBps={newOrderSlippageBps}
+          setNewOrderSlippageBps={setNewOrderSlippageBps}
+          newOrderExpiryHours={newOrderExpiryHours}
+          setNewOrderExpiryHours={setNewOrderExpiryHours}
+          newOrderConsentConfirmed={newOrderConsentConfirmed}
+          setNewOrderConsentConfirmed={setNewOrderConsentConfirmed}
+          newOrderError={newOrderError}
+          isCreatingOrder={isCreatingOrder}
+          mode2DedicatedWallet={mode2DedicatedWallet}
+          handleCreateLimitOrder={handleCreateLimitOrder}
+        />
+        <LocalSignModal
+          show={showLocalSignModal}
+          selectedSignatureRequest={selectedSignatureRequest}
+          activeWallet={activeWallet}
+          limitOrders={limitOrders}
+          localSignPassword={localSignPassword}
+          setLocalSignPassword={setLocalSignPassword}
+          localSignError={localSignError}
+          isSigningLocally={isSigningLocally}
+          onClose={() => setShowLocalSignModal(false)}
+          onConfirm={handleConfirmLocalSign}
+        />
+        <Mode2AuditModal
+          show={showMode2AuditModal}
+          logs={mode2AuditLogs}
+          onClose={() => setShowMode2AuditModal(false)}
+        />
       </div>
     </div>
   );
 }
+

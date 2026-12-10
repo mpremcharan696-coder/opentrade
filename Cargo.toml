@@ -4,7 +4,7 @@ members = [
     "crates/shared-types",
     "crates/protocol-pump",
     "crates/protocol-pumpswap",
-    "crates/protocol-okx-router",
+    "crates/protocol-launchlab",
     "crates/transaction-validation",
     "server",
     "apps/desktop/src-tauri",
@@ -58,5 +58,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 shared-types = { path = "crates/shared-types" }
 protocol-pump = { path = "crates/protocol-pump" }
 protocol-pumpswap = { path = "crates/protocol-pumpswap" }
-protocol-okx-router = { path = "crates/protocol-okx-router" }
+protocol-launchlab = { path = "crates/protocol-launchlab" }
 transaction-validation = { path = "crates/transaction-validation" }

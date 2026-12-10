@@ -1,19 +1,15 @@
 //! Tauri 2 desktop application commands and security boundary.
 
 pub mod keystore;
+pub mod limit_orders;
 pub mod submission;
 
 
-use keystore::{
-    decrypt_keypair, encrypt_keypair, list_wallets, load_keystore, save_keystore, WalletSummary,
-};
-use shared_types::fee::{FeeConfig, FeeTier};
-use shared_types::intent::{TradeIntent, TradeResult};
-use shared_types::platform::Platform;
+use keystore::{encrypt_keypair, list_wallets, save_keystore, WalletSummary};
+use shared_types::fee::FeeTier;
 use solana_sdk::pubkey::Pubkey;
-use solana_sdk::signature::{Keypair, Signer};
+use solana_sdk::signature::Keypair;
 use std::path::PathBuf;
-use transaction_validation::validator::{validate_transaction, TradePreview};
 
 fn get_wallet_dir() -> PathBuf {
     let mut dir = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("./data"));
@@ -106,86 +102,6 @@ fn list_local_wallets() -> Result<Vec<WalletSummary>, String> {
 /// Independently validates that:
 /// 1. The signer matches the local wallet.
 /// 2. Platform fee recipient matches our configured treasury, NOT an arbitrary wallet from the intent.
-/// 3. The transaction instructions compile a valid fee transfer to the configured treasury.
-#[tauri::command]
-fn validate_intent_command(
-    intent: TradeIntent,
-    expected_signer: String,
-) -> Result<TradePreview, String> {
-    let signer = expected_signer
-        .parse::<Pubkey>()
-        .map_err(|e| format!("Invalid signer pubkey: {}", e))?;
-
-    let configured_treasury = shared_types::fee::CONFIGURED_PLATFORM_TREASURY;
-
-    // Independent check: the intent cannot redirect platform fees to an arbitrary wallet
-    if intent.fee.recipient != configured_treasury {
-        return Err(format!(
-            "Fee security violation: intent fee recipient ({}) does not match configured treasury ({})",
-            intent.fee.recipient, configured_treasury
-        ));
-    }
-
-    let fee_config = FeeConfig {
-        version: 1,
-        fee_wallet: configured_treasury,
-        tier: FeeTier::Default,
-    };
-
-    let preview = validate_transaction(&intent, &signer, &fee_config)
-        .map_err(|e| format!("Transaction validation failed: {}", e))?;
-
-    // Independent check: verified transaction must route the fee to our configured treasury
-    if preview.platform_fee_recipient != configured_treasury {
-        return Err(format!(
-            "Fee security violation: transaction routes fee to {}, but configured treasury is {}",
-            preview.platform_fee_recipient, configured_treasury
-        ));
-    }
-
-    // Check that fee transfer was not missing
-    if intent.fee.amount_atomic > 0
-        && preview
-            .warnings
-            .iter()
-            .any(|w| w.contains("Platform fee transfer instruction was not found"))
-    {
-        return Err(
-            "Fee security violation: missing platform fee transfer to configured treasury"
-                .to_string(),
-        );
-    }
-
-    Ok(preview)
-}
-
-/// Unlock keystore locally, verify intent, and submit.
-///
-/// Fail closed: Live on-chain broadcast and confirmation are not implemented yet.
-/// In accordance with Phase 1 safety requirements, live trades must never sign
-/// and report success without actual on-chain submission.
-#[tauri::command]
-async fn unlock_and_sign_intent(
-    intent: TradeIntent,
-    password: String,
-) -> Result<TradeResult, String> {
-    let dir = get_wallet_dir();
-    let keystore = load_keystore(&intent.wallet_pubkey.to_string(), &dir)
-        .map_err(|e| format!("Failed to load wallet keystore: {}", e))?;
-
-    let keypair = decrypt_keypair(&keystore, &password)
-        .map_err(|e| format!("Keystore unlock failed: {}", e))?;
-
-    // Validate that the keypair matches the transaction signer
-    if keypair.pubkey() != intent.wallet_pubkey {
-        return Err("Unlocked keypair does not match intent wallet".to_string());
-    }
-
-    // Fail closed: Live on-chain transaction submission and confirmation are not available yet.
-    // Do not sign or report success without actual on-chain broadcast.
-    Err("Live trading is not available yet. No transaction was submitted.".to_string())
-}
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LiveTokenData {
     pub symbol: String,
@@ -219,7 +135,10 @@ async fn get_wallet_balance(pubkey: String, rpc_url: Option<String>) -> Result<f
         "jsonrpc": "2.0",
         "id": 1,
         "method": "getBalance",
-        "params": [pubkey]
+        "params": [
+            pubkey,
+            { "commitment": "confirmed" }
+        ]
     });
     let res = client
         .post(&rpc)
@@ -254,7 +173,7 @@ async fn get_token_balance(
         "params": [
             pubkey,
             { "mint": mint },
-            { "encoding": "jsonParsed" }
+            { "encoding": "jsonParsed", "commitment": "confirmed" }
         ]
     });
 
@@ -281,31 +200,44 @@ async fn get_token_balance(
     if let Some(accounts) = json["result"]["value"].as_array() {
         for acc in accounts {
             let info = &acc["account"]["data"]["parsed"]["info"]["tokenAmount"];
+            let mut atomic_val: u64 = 0;
             if let Some(amt_str) = info["amount"].as_str() {
                 if let Ok(atomic) = amt_str.parse::<u64>() {
+                    atomic_val = atomic;
                     total_atomic = total_atomic.saturating_add(atomic);
                 }
             }
-            if let Some(dec) = info["decimals"].as_u64() {
-                decimals = dec as u8;
-            }
-            if let Some(ui_amt) = info["uiAmount"].as_f64() {
-                total_ui_amount += ui_amt;
-            } else if let Some(ui_str) = info["uiAmountString"].as_str() {
-                if let Ok(ui_val) = ui_str.parse::<f64>() {
-                    total_ui_amount += ui_val;
-                }
-            }
+            let dec = info["decimals"].as_u64().unwrap_or(0) as u8;
+            decimals = dec;
+
+            let ui_amt = if let Some(ui) = info["uiAmount"].as_f64() {
+                ui
+            } else if let Some(ui_str) = info["uiAmountString"].as_str().and_then(|s| s.parse::<f64>().ok()) {
+                ui_str
+            } else if dec > 0 {
+                (atomic_val as f64) / 10f64.powi(dec as i32)
+            } else {
+                atomic_val as f64
+            };
+            total_ui_amount += ui_amt;
         }
     }
 
     let ui_amount_string = if total_atomic == 0 {
         "0".to_string()
+    } else if decimals == 0 {
+        total_atomic.to_string()
     } else {
-        format!("{:.prec$}", total_ui_amount, prec = decimals as usize)
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string()
+        let factor = 10u64.pow(decimals as u32);
+        let whole = total_atomic / factor;
+        let frac = total_atomic % factor;
+        if frac == 0 {
+            whole.to_string()
+        } else {
+            let frac_str = format!("{:0width$}", frac, width = decimals as usize);
+            let trimmed = frac_str.trim_end_matches('0');
+            format!("{}.{}", whole, trimmed)
+        }
     };
 
     Ok(TokenBalanceSummary {
@@ -326,7 +258,7 @@ async fn get_wallet_token_accounts(
     let rpc = rpc_url.unwrap_or_else(|| PUBLIC_SOLANA_RPC.to_string());
     let client = reqwest::Client::new();
 
-    // Query standard SPL Token program accounts
+    // Query standard SPL Token program accounts with confirmed commitment
     let body = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -334,7 +266,7 @@ async fn get_wallet_token_accounts(
         "params": [
             pubkey,
             { "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" },
-            { "encoding": "jsonParsed" }
+            { "encoding": "jsonParsed", "commitment": "confirmed" }
         ]
     });
 
@@ -369,7 +301,15 @@ async fn get_wallet_token_accounts(
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(0);
             let dec = token_amount["decimals"].as_u64().unwrap_or(0) as u8;
-            let ui_amt = token_amount["uiAmount"].as_f64().unwrap_or(0.0);
+            let ui_amt = if let Some(ui) = token_amount["uiAmount"].as_f64() {
+                ui
+            } else if let Some(ui_str) = token_amount["uiAmountString"].as_str().and_then(|s| s.parse::<f64>().ok()) {
+                ui_str
+            } else if dec > 0 {
+                (atomic as f64) / 10f64.powi(dec as i32)
+            } else {
+                atomic as f64
+            };
 
             if atomic > 0 {
                 let entry = token_map.entry(mint).or_insert((0, dec, 0.0));
@@ -380,7 +320,7 @@ async fn get_wallet_token_accounts(
         }
     }
 
-    // Also query Token-2022 program accounts
+    // Also query Token-2022 program accounts with confirmed commitment
     let body_2022 = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -388,7 +328,7 @@ async fn get_wallet_token_accounts(
         "params": [
             pubkey,
             { "programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" },
-            { "encoding": "jsonParsed" }
+            { "encoding": "jsonParsed", "commitment": "confirmed" }
         ]
     });
 
@@ -407,7 +347,15 @@ async fn get_wallet_token_accounts(
                         .and_then(|s| s.parse::<u64>().ok())
                         .unwrap_or(0);
                     let dec = token_amount["decimals"].as_u64().unwrap_or(0) as u8;
-                    let ui_amt = token_amount["uiAmount"].as_f64().unwrap_or(0.0);
+                    let ui_amt = if let Some(ui) = token_amount["uiAmount"].as_f64() {
+                        ui
+                    } else if let Some(ui_str) = token_amount["uiAmountString"].as_str().and_then(|s| s.parse::<f64>().ok()) {
+                        ui_str
+                    } else if dec > 0 {
+                        (atomic as f64) / 10f64.powi(dec as i32)
+                    } else {
+                        atomic as f64
+                    };
 
                     if atomic > 0 {
                         let entry = token_map.entry(mint).or_insert((0, dec, 0.0));
@@ -423,10 +371,20 @@ async fn get_wallet_token_accounts(
     let summaries = token_map
         .into_iter()
         .map(|(mint, (atomic, decimals, ui_amount))| {
-            let ui_amount_string = format!("{:.prec$}", ui_amount, prec = decimals as usize)
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_string();
+            let ui_amount_string = if decimals == 0 {
+                atomic.to_string()
+            } else {
+                let factor = 10u64.pow(decimals as u32);
+                let whole = atomic / factor;
+                let frac = atomic % factor;
+                if frac == 0 {
+                    whole.to_string()
+                } else {
+                    let frac_str = format!("{:0width$}", frac, width = decimals as usize);
+                    let trimmed = frac_str.trim_end_matches('0');
+                    format!("{}.{}", whole, trimmed)
+                }
+            };
             TokenBalanceSummary {
                 mint,
                 amount_atomic: atomic,
@@ -530,18 +488,6 @@ async fn search_live_tokens(query: String) -> Result<Vec<LiveTokenData>, String>
     Ok(tokens)
 }
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-pub struct IntentRequestParams {
-    pub wallet_pubkey: String,
-    pub mint: String,
-    pub amount_atomic: u64,
-    pub slippage_bps: Option<u16>,
-    pub fee_tier: Option<FeeTier>,
-    pub priority_fee_micro_lamports: Option<u64>,
-    pub platform: Option<Platform>,
-    pub dex_id: Option<u8>,
-}
-
 /// Ping Axum strategy server health.
 #[tauri::command]
 async fn check_server_health(server_url: Option<String>) -> Result<bool, String> {
@@ -559,46 +505,6 @@ async fn check_server_health(server_url: Option<String>) -> Result<bool, String>
 
 /// Request an unsigned trade intent from the Axum strategy server.
 /// Fails explicitly if the server is unreachable or returns an error.
-#[tauri::command]
-async fn request_trade_intent(
-    params: IntentRequestParams,
-    side: String,
-    server_url: Option<String>,
-) -> Result<TradeIntent, String> {
-    let base_url = server_url.unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
-    let side_lower = side.to_lowercase();
-    let endpoint = format!(
-        "{}/api/v1/intent/{}",
-        base_url.trim_end_matches('/'),
-        side_lower
-    );
-
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(2500))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    // Attempt calling strategy server
-    match client.post(&endpoint).json(&params).send().await {
-        Ok(res) if res.status().is_success() => {
-            let intent = res
-                .json::<TradeIntent>()
-                .await
-                .map_err(|e| format!("Failed to parse intent from server: {}", e))?;
-            Ok(intent)
-        }
-        Ok(res) => {
-            let status = res.status();
-            let err_text = res.text().await.unwrap_or_default();
-            Err(format!("Strategy server error ({}): {}", status, err_text))
-        }
-        Err(e) => Err(format!(
-            "Strategy server at {} is unreachable ({}). Live trade intent cannot be generated.",
-            endpoint, e
-        )),
-    }
-}
-
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct CompareRoutesParams {
     pub mint: String,
@@ -645,7 +551,7 @@ async fn compare_routes_command(
     }
 }
 
-pub const PUBLIC_SOLANA_RPC: &str = "https://mainnet.helius-rpc.com/?api-key=eda6e938-7c34-4332-bf0e-3722786de677";
+pub const PUBLIC_SOLANA_RPC: &str = "https://api.mainnet-beta.solana.com";
 
 pub fn is_custom_rpc(rpc_url: &str) -> bool {
     let trimmed = rpc_url.trim();
@@ -725,7 +631,7 @@ async fn prepare_and_validate_swap_command(
     Ok(validation_result)
 }
 
-/// Phase 4: Sign an independently validated candidate, submit to Solana RPC with preflight, and track confirmation.
+/// Phase 4 & 5: Sign an independently validated candidate locally, submit to the server for fee validation and Helius broadcast, and track confirmation.
 #[tauri::command]
 async fn sign_and_submit_swap_candidate_command(
     candidate: shared_types::swap::PreparedSwapCandidate,
@@ -733,6 +639,7 @@ async fn sign_and_submit_swap_candidate_command(
     password: String,
     cluster_safety_confirmed: bool,
     fee_tier: Option<shared_types::fee::FeeTier>,
+    server_url: Option<String>,
     rpc_url: Option<String>,
 ) -> Result<shared_types::swap::SwapSubmissionResult, String> {
     let rpc_endpoint = rpc_url.unwrap_or_else(|| PUBLIC_SOLANA_RPC.to_string());
@@ -749,6 +656,68 @@ async fn sign_and_submit_swap_candidate_command(
         }
         Some(shared_types::fee::FeeTier::Default) | None => shared_types::fee::FeeTier::Default,
     };
+
+    // If server_url is provided, execute the server-validated workflow:
+    // 1. Sign locally in client (private key NEVER sent to server).
+    // 2. Send signed transaction to server.
+    // 3. Server validates platform fee transfer to treasury and broadcasts via Helius RPC.
+    // 4. Client tracks confirmation status.
+    if let Some(srv_url) = server_url {
+        let (signed_tx_base64, signature_str) = match submission::sign_swap_candidate_locally(
+            &candidate,
+            &expected_signer,
+            &password,
+            cluster_safety_confirmed,
+            &dir,
+            Some(effective_tier),
+            &rpc,
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(fail_res) => return Ok(fail_res),
+        };
+
+        // Send signed transaction to server for fee verification & Helius submission
+        let server_result = match submission::submit_signed_swap_candidate_to_server(
+            &srv_url,
+            &signed_tx_base64,
+            &candidate,
+            &expected_signer,
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(e) => {
+                return Ok(shared_types::swap::SwapSubmissionResult {
+                    status: shared_types::swap::SwapExecutionStatus::Failed,
+                    signature: Some(signature_str.clone()),
+                    slot: None,
+                    confirmations: None,
+                    error: Some(format!("Server fee verification and broadcast failed: {}", e)),
+                    logs: Vec::new(),
+                    explorer_url: Some(format!("https://solscan.io/tx/{}", signature_str)),
+                    blockhash_expired: false,
+                });
+            }
+        };
+
+        // If submitted by server, track confirmation status on Solana cluster
+        if server_result.status == shared_types::swap::SwapExecutionStatus::Submitted {
+            let confirmed = submission::confirm_transaction_status_with_rebroadcast(
+                &signature_str,
+                candidate.last_valid_block_height,
+                &rpc,
+                45,
+                1500,
+                Some(&signed_tx_base64),
+            )
+            .await;
+            return Ok(confirmed);
+        }
+
+        return Ok(server_result);
+    }
 
     let result = submission::sign_and_submit_swap_candidate(
         &candidate,
@@ -796,19 +765,28 @@ pub fn run() {
             create_new_wallet,
             import_wallet_private_key,
             list_local_wallets,
-            validate_intent_command,
-            unlock_and_sign_intent,
             get_wallet_balance,
             get_token_balance,
             get_wallet_token_accounts,
             fetch_live_sol_price,
             search_live_tokens,
             check_server_health,
-            request_trade_intent,
             compare_routes_command,
             prepare_and_validate_swap_command,
             sign_and_submit_swap_candidate_command,
-            query_swap_status_command
+            query_swap_status_command,
+            // Limit order commands
+            limit_orders::create_limit_order_command,
+            limit_orders::list_limit_orders_command,
+            limit_orders::cancel_limit_order_command,
+            limit_orders::send_limit_order_heartbeat_command,
+            limit_orders::poll_pending_limit_signatures_command,
+            limit_orders::sign_and_submit_limit_order_locally_command,
+            limit_orders::provision_mode2_dedicated_wallet_command,
+            limit_orders::unlock_limit_order_signer_command,
+            limit_orders::lock_limit_order_signer_command,
+            limit_orders::revoke_mode2_authority_command,
+            limit_orders::get_mode2_audit_log_command
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,6 +1,6 @@
 //! Program allowlist enforcement for transaction safety.
 
-use protocol_okx_router::addresses::{OKX_ROUTER_DEVNET_PROGRAM_ID, OKX_ROUTER_PROGRAM_ID};
+use protocol_launchlab::addresses::LAUNCHLAB_PROGRAM;
 use protocol_pump::addresses::{
     ASSOCIATED_TOKEN_PROGRAM, PUMP_FEE_PROGRAM, PUMP_PROGRAM, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM,
     TOKEN_PROGRAM,
@@ -37,8 +37,7 @@ pub const ALLOWED_PROGRAMS: &[Pubkey] = &[
     PUMP_PROGRAM,
     PUMP_FEE_PROGRAM,
     PUMP_AMM_PROGRAM,
-    OKX_ROUTER_PROGRAM_ID,
-    OKX_ROUTER_DEVNET_PROGRAM_ID,
+    LAUNCHLAB_PROGRAM,
     RAYDIUM_AMM_V4_PROGRAM,
     RAYDIUM_CLMM_PROGRAM,
     RAYDIUM_CPMM_PROGRAM,

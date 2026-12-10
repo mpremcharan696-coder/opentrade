@@ -156,6 +156,11 @@ pub struct PreparedSwapCandidate {
     /// Guaranteed minimum output amount enforced by transaction instruction slippage limit.
     pub minimum_output_atomic: u64,
 
+    /// OCO or TP/SL branch selected by the server-side trigger evaluator.
+    /// Required for OCO exits so validation can apply the correct branch floor.
+    #[serde(default)]
+    pub order_trigger_leg: Option<crate::limit_order::OrderTriggerLeg>,
+
     /// Slippage limit in basis points.
     pub slippage_bps: u16,
 
@@ -333,5 +338,19 @@ pub struct SwapSubmissionResult {
     /// True if the transaction blockhash was determined to be expired.
     #[serde(default)]
     pub blockhash_expired: bool,
+}
+
+/// Request to submit a signed swap transaction to the strategy server for fee validation and RPC broadcast.
+/// Preflight simulation is unconditionally enforced by the server on broadcast.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmitSignedSwapRequest {
+    /// Base64-encoded signed VersionedTransaction.
+    pub signed_tx_base64: String,
+
+    /// The prepared swap candidate being submitted.
+    pub candidate: PreparedSwapCandidate,
+
+    /// Expected signer public key (must match the transaction fee payer and signer).
+    pub expected_signer: String,
 }
 
