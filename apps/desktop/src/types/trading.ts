@@ -319,6 +319,8 @@ export interface HumanReadableReviewSummary {
   minimum_output_display: string;
   slippage_display: string;
   platform_fee_display: string;
+  venue_fee_display: string;
+  jito_tip_display: string;
   platform_fee_recipient_verified: boolean;
   priority_fee_display: string;
   rent_cost_display: string;
@@ -370,6 +372,7 @@ export interface PrepareSwapRequest {
   state_slot?: number;
   fee_tier?: string;
   priority_fee_micro_lamports?: number;
+  jito_tip_lamports?: string;
 }
 
 

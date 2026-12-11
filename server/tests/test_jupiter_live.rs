@@ -71,6 +71,7 @@ async fn test_jupiter_live_prepare_and_validation() {
         state_slot: None,
         fee_tier: Some(FeeTier::Default),
         priority_fee_micro_lamports: Some(50_000),
+        jito_tip_lamports: Some("10000".to_string()),
     };
 
     use axum::response::IntoResponse;
@@ -206,6 +207,7 @@ async fn test_jupiter_live_sell_prepare_and_native_validation() {
         state_slot: None,
         fee_tier: Some(FeeTier::Default),
         priority_fee_micro_lamports: Some(50_000),
+        jito_tip_lamports: Some("10000".to_string()),
     };
 
     use axum::response::IntoResponse;

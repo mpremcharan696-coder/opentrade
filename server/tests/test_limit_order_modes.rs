@@ -1,4 +1,4 @@
-﻿//! Integration Tests for Limit Order Execution Modes (Mode 1 & Mode 2).
+//! Integration Tests for Limit Order Execution Modes (Mode 1 & Mode 2).
 //!
 //! Tests:
 //! 1. Mode 1 (Local Signing):
@@ -176,6 +176,8 @@ fn build_test_candidate(
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     }
 }
 

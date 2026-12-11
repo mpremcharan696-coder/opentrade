@@ -69,6 +69,21 @@ pub(super) fn validate_system_spl_ix(
                     st.fee_transfer_found = true;
                     st.fee_transfer_ix_idx = Some(ix_idx);
                     st.fee_amount = lamports;
+                } else if ctx.candidate.jito_tip_lamports > 0
+                    && ctx.candidate.jito_tip_recipient.as_deref() == Some(to_pubkey.to_string().as_str())
+                {
+                    if st.jito_tip_found {
+                        return Err(ValidationError::DangerousInstruction("Duplicate Jito tip".into()));
+                    }
+                    if from_pubkey != *ctx.expected_signer {
+                        return Err(ValidationError::SignerMismatch { expected: *ctx.expected_signer, actual: from_pubkey });
+                    }
+                    if lamports != ctx.candidate.jito_tip_lamports {
+                        return Err(ValidationError::FeeAmountMismatch { expected: ctx.candidate.jito_tip_lamports, actual: lamports });
+                    }
+                    st.jito_tip_found = true;
+                    st.jito_tip_amount = lamports;
+                    st.jito_tip_ix_idx = Some(ix_idx);
                 } else if ctx.is_buy
                     && (ctx.is_jupiter || ctx.is_pumpswap || ctx.is_launchlab)
                     && to_pubkey == ctx.user_wsol_ata

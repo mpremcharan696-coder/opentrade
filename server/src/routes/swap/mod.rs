@@ -1,4 +1,4 @@
-﻿//! Unsigned Swap Transaction Preparation Route.
+//! Unsigned Swap Transaction Preparation Route.
 //!
 //! Enforces Phase 3 contract requirements:
 //! - Validates mints, exact atomic amounts, and trade side.
@@ -204,7 +204,7 @@ pub async fn prepare_swap_candidate_handler(
 
     let route_source = req.selected_route_source.trim().to_lowercase();
     let (
-        instructions,
+        mut instructions,
         estimated_output_atomic,
         minimum_output_atomic,
         platform_fee_atomic,
@@ -215,27 +215,76 @@ pub async fn prepare_swap_candidate_handler(
         candidate_pool_address,
     ) = match route_source.as_str() {
         "pump" | "pump_bonding_curve" | "pump_fun_curve" | "pump_curve" | "pump_fun"
-        | "pumpfun" => pump::prepare_pump_candidate(&PrepareCtx {
-            state: &state, req: &req, wallet, trade_token_mint, is_buy, current_slot,
-            fee_tier, slippage_bps, priority_fee, cu_limit, configured_treasury,
-            route_source: &route_source,
-        }).await?,
-        "pumpswap" | "pumpswap_canonical" | "pumpswap_amm" => pumpswap::prepare_pumpswap_candidate(&PrepareCtx {
-            state: &state, req: &req, wallet, trade_token_mint, is_buy, current_slot,
-            fee_tier, slippage_bps, priority_fee, cu_limit, configured_treasury,
-            route_source: &route_source,
-        }).await?,
-        "launchlab" | "raydium_launchlab" => launchlab::prepare_launchlab_candidate(&PrepareCtx {
-            state: &state, req: &req, wallet, trade_token_mint, is_buy, current_slot,
-            fee_tier, slippage_bps, priority_fee, cu_limit, configured_treasury,
-            route_source: &route_source,
-        }).await?,
+        | "pumpfun" => {
+            pump::prepare_pump_candidate(&PrepareCtx {
+                state: &state,
+                req: &req,
+                wallet,
+                trade_token_mint,
+                is_buy,
+                current_slot,
+                fee_tier,
+                slippage_bps,
+                priority_fee,
+                cu_limit,
+                configured_treasury,
+                route_source: &route_source,
+            })
+            .await?
+        }
+        "pumpswap" | "pumpswap_canonical" | "pumpswap_amm" => {
+            pumpswap::prepare_pumpswap_candidate(&PrepareCtx {
+                state: &state,
+                req: &req,
+                wallet,
+                trade_token_mint,
+                is_buy,
+                current_slot,
+                fee_tier,
+                slippage_bps,
+                priority_fee,
+                cu_limit,
+                configured_treasury,
+                route_source: &route_source,
+            })
+            .await?
+        }
+        "launchlab" | "raydium_launchlab" => {
+            launchlab::prepare_launchlab_candidate(&PrepareCtx {
+                state: &state,
+                req: &req,
+                wallet,
+                trade_token_mint,
+                is_buy,
+                current_slot,
+                fee_tier,
+                slippage_bps,
+                priority_fee,
+                cu_limit,
+                configured_treasury,
+                route_source: &route_source,
+            })
+            .await?
+        }
         "jupiter" | "jupiter_v2_order" | "jupiter_v6" | "jupiter_swap" | "raydium"
-        | "raydium_clmm" | "raydium_cpmm" | "raydium_amm" => jupiter::prepare_jupiter_candidate(&PrepareCtx {
-            state: &state, req: &req, wallet, trade_token_mint, is_buy, current_slot,
-            fee_tier, slippage_bps, priority_fee, cu_limit, configured_treasury,
-            route_source: &route_source,
-        }).await?,        other => {
+        | "raydium_clmm" | "raydium_cpmm" | "raydium_amm" => {
+            jupiter::prepare_jupiter_candidate(&PrepareCtx {
+                state: &state,
+                req: &req,
+                wallet,
+                trade_token_mint,
+                is_buy,
+                current_slot,
+                fee_tier,
+                slippage_bps,
+                priority_fee,
+                cu_limit,
+                configured_treasury,
+                route_source: &route_source,
+            })
+            .await?
+        }
+        other => {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({
@@ -247,6 +296,31 @@ pub async fn prepare_swap_candidate_handler(
             ));
         }
     };
+    let tip_lamports = req
+        .jito_tip_lamports
+        .as_deref()
+        .unwrap_or("10000")
+        .parse::<u64>()
+        .map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"Jito tip must be a valid lamport u64 integer"})),
+            )
+        })?;
+    if tip_lamports < 1_000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"Jito bundle tip minimum is 1,000 lamports"})),
+        ));
+    }
+    let tip_account = crate::jito::select_tip_account().map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":e})))
+    })?;
+    instructions.push(solana_sdk::system_instruction::transfer(
+        &wallet,
+        &tip_account,
+        tip_lamports,
+    ));
 
     // Compile message into VersionedTransaction (v0)
     let message =
@@ -256,6 +330,12 @@ pub async fn prepare_swap_candidate_handler(
                 Json(json!({ "error": e.to_string() })),
             )
         })?;
+    if !message.account_keys.iter().any(|key| *key == tip_account) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"Jito tip account must be a static message key, not ALT loaded"})),
+        ));
+    }
 
     let versioned_msg = VersionedMessage::V0(message);
     let tx = VersionedTransaction {
@@ -275,7 +355,7 @@ pub async fn prepare_swap_candidate_handler(
     let (created_at, expires_at) = current_iso8601_timestamps();
     let candidate_id = format!("candidate_{}_{}", trade_token_mint, rand::random::<u32>());
 
-    let summary = extract_tx_summary(
+    let mut summary = extract_tx_summary(
         &tx,
         &wallet,
         &trade_token_mint,
@@ -289,6 +369,15 @@ pub async fn prepare_swap_candidate_handler(
         now.saturating_sub(req.quoted_at_unix_ms),
         &alts,
     );
+    summary.total_sol_required_atomic = summary
+        .total_sol_required_atomic
+        .checked_add(tip_lamports)
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"Total SOL requirement overflow"})),
+            )
+        })?;
 
     Ok(Json(PreparedSwapCandidate {
         candidate_id,
@@ -308,6 +397,8 @@ pub async fn prepare_swap_candidate_handler(
         expires_at,
         unsigned_tx_base64,
         summary,
+        jito_tip_lamports: tip_lamports,
+        jito_tip_recipient: Some(tip_account.to_string()),
         order_trigger_leg: None,
         address_lookup_tables: alts
             .iter()
@@ -318,4 +409,3 @@ pub async fn prepare_swap_candidate_handler(
             .collect(),
     }))
 }
-

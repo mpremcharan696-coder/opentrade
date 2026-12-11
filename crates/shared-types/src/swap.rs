@@ -4,9 +4,9 @@
 //! Binds the candidate to exact mints, atomic amounts, route provider, slippage limit,
 //! native platform treasury policy, and quote freshness.
 
-use serde::{Deserialize, Serialize};
 use crate::fee::FeeTier;
 use crate::intent::TradeSide;
+use serde::{Deserialize, Serialize};
 
 /// Request to prepare an unsigned swap transaction candidate from a selected route quote.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +57,10 @@ pub struct PrepareSwapRequest {
     /// Priority fee in micro-lamports per Compute Unit (defaults to 50_000).
     #[serde(default)]
     pub priority_fee_micro_lamports: Option<u64>,
+
+    /// User-adjustable Jito tip amount in lamports (decimal string preserves u64 precision).
+    #[serde(default)]
+    pub jito_tip_lamports: Option<String>,
 }
 
 /// Metadata and privilege summary for an account involved in an instruction.
@@ -185,6 +189,13 @@ pub struct PreparedSwapCandidate {
     /// Structured summary of instructions, accounts, fees, and rent effects.
     pub summary: SwapCandidateSummary,
 
+    /// Exact Jito tip bound into the prepared message.
+    #[serde(default)]
+    pub jito_tip_lamports: u64,
+    /// Jito tip account bound into the prepared message.
+    #[serde(default)]
+    pub jito_tip_recipient: Option<String>,
+
     /// Optional Address Lookup Tables required to resolve v0 transactions offline/locally.
     #[serde(default)]
     pub address_lookup_tables: Vec<AddressLookupTableEntry>,
@@ -213,10 +224,9 @@ impl PreparedSwapCandidate {
                     .map_err(|e| format!("Invalid address in ALT {}: {}", addr, e))?;
                 addresses.push(pk);
             }
-            result.push(solana_sdk::address_lookup_table::AddressLookupTableAccount {
-                key,
-                addresses,
-            });
+            result.push(
+                solana_sdk::address_lookup_table::AddressLookupTableAccount { key, addresses },
+            );
         }
         Ok(result)
     }
@@ -232,6 +242,8 @@ pub struct HumanReadableReviewSummary {
     pub minimum_output_display: String,
     pub slippage_display: String,
     pub platform_fee_display: String,
+    pub venue_fee_display: String,
+    pub jito_tip_display: String,
     pub platform_fee_recipient_verified: bool,
     pub priority_fee_display: String,
     pub rent_cost_display: String,
@@ -353,4 +365,3 @@ pub struct SubmitSignedSwapRequest {
     /// Expected signer public key (must match the transaction fee payer and signer).
     pub expected_signer: String,
 }
-

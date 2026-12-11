@@ -353,6 +353,8 @@ impl LimitOrderKeeper {
         );
 
         let candidate = PreparedSwapCandidate {
+            jito_tip_lamports: 0,
+            jito_tip_recipient: None,
             candidate_id,
             selected_route_source: "jupiter".to_string(),
             venue,

@@ -260,6 +260,7 @@ async fn test_launchlab_spot_buy_sell_prepare_and_validate() {
         quoted_at_unix_ms: now_ms,
         state_slot: Some(100),
         priority_fee_micro_lamports: None,
+        jito_tip_lamports: Some("10000".to_string()),
     };
     let resp = app
         .clone()
@@ -439,6 +440,7 @@ async fn test_launchlab_spot_buy_sell_prepare_and_validate() {
         quoted_at_unix_ms: now_ms,
         state_slot: Some(100),
         priority_fee_micro_lamports: None,
+        jito_tip_lamports: Some("10000".to_string()),
     };
     let resp = app
         .clone()

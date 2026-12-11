@@ -160,6 +160,8 @@ fn build_valid_pump_candidate(
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     }
 }
 
@@ -265,6 +267,8 @@ fn test_valid_pumpswap_candidate_passes_validation() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -860,6 +864,8 @@ fn test_adversarial_sell_fee_before_swap_rejected() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -943,6 +949,8 @@ fn test_valid_sell_candidate_deducts_fee_from_proceeds() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -1059,6 +1067,8 @@ fn test_pumpswap_with_token_2022_vault_program() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -1146,6 +1156,8 @@ fn test_unsupported_okx_candidate_rejected_by_validator() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -1254,6 +1266,8 @@ fn test_valid_pumpswap_sell_candidate_unwraps_wsol_and_deducts_fee() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -1358,6 +1372,8 @@ fn test_pumpswap_sell_without_wsol_unwrap_rejected() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -1530,6 +1546,8 @@ fn test_adversarial_pumpswap_sell_closing_wrong_account_rejected() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -1638,6 +1656,8 @@ fn test_adversarial_pumpswap_sell_insufficient_proceeds_to_cover_fee_rejected() 
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -1729,6 +1749,8 @@ fn test_adversarial_pump_sell_insufficient_proceeds_to_cover_fee_rejected() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2060,6 +2082,8 @@ fn test_sell_candidate_favorable_price_movement_aligned_fee_passes_native_valida
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2211,6 +2235,8 @@ fn test_valid_jupiter_candidate_passes_validation() {
                 addresses: alt_account.addresses.iter().map(|p| p.to_string()).collect(),
             }
         ],
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2326,6 +2352,8 @@ fn test_adversarial_jupiter_alt_privilege_escalation_system_program_writable_rej
                 addresses: alt_account.addresses.iter().map(|p| p.to_string()).collect(),
             }
         ],
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2442,6 +2470,8 @@ fn test_adversarial_jupiter_alt_privilege_escalation_target_mint_writable_reject
                 addresses: alt_account.addresses.iter().map(|p| p.to_string()).collect(),
             }
         ],
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2540,6 +2570,8 @@ fn test_adversarial_jupiter_unprovided_alt_rejected() {
         },
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(), // Intentionally missing ALT!
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2640,6 +2672,8 @@ fn test_adversarial_jupiter_instruction_altered_amount_in_rejected() {
         },
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2743,6 +2777,8 @@ fn test_adversarial_jupiter_instruction_lower_minimum_output_rejected() {
         },
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2839,6 +2875,8 @@ fn test_adversarial_jupiter_instruction_wrong_destination_ata_rejected() {
         },
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -2986,6 +3024,8 @@ fn test_valid_jupiter_shared_accounts_route_candidate_passes_validation() {
                 addresses: alt_account.addresses.iter().map(|p| p.to_string()).collect(),
             }
         ],
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -3093,6 +3133,8 @@ fn test_adversarial_jupiter_shared_accounts_route_tampered_authority_rejected() 
         },
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -3196,6 +3238,8 @@ fn test_adversarial_jupiter_shared_accounts_route_tampered_dest_rejected() {
         },
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -3335,6 +3379,8 @@ fn test_adversarial_duplicate_jupiter_trade_instruction_rejected() {
                 addresses: alt_account.addresses.iter().map(|p| p.to_string()).collect(),
             }
         ],
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -3440,6 +3486,8 @@ fn test_adversarial_pumpswap_buy_wrong_destination_ata_rejected() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -3546,6 +3594,8 @@ fn test_adversarial_pumpswap_buy_wrong_buyer_rejected() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -3653,6 +3703,8 @@ fn test_adversarial_pumpswap_buy_unwrap_before_trade_rejected() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {
@@ -3761,6 +3813,8 @@ fn test_adversarial_pumpswap_buy_duplicate_wrapping_transfer_rejected() {
         summary,
         order_trigger_leg: None,
         address_lookup_tables: Vec::new(),
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let fee_config = FeeConfig {

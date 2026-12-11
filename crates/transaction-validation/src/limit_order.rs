@@ -1118,6 +1118,8 @@ mod tests {
             },
             order_trigger_leg: None,
             address_lookup_tables: Vec::new(),
+            jito_tip_lamports: 0,
+            jito_tip_recipient: None,
         }
     }
 

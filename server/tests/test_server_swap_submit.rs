@@ -80,6 +80,8 @@ fn create_mock_candidate(
     };
 
     let candidate = PreparedSwapCandidate {
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
         candidate_id: "test-candidate-1".to_string(),
         selected_route_source: "pumpswap_canonical".to_string(),
         venue: "PumpSwap".to_string(),

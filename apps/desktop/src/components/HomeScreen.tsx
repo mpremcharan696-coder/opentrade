@@ -9,7 +9,6 @@ import {
 } from '../types/trading';
 
 export interface HomeScreenProps {
-  isDemoMode: boolean;
   activeWallet: WalletSummary | null;
   isRefreshingBalance: boolean;
   totalPortfolioUsd: number;
@@ -26,7 +25,6 @@ export interface HomeScreenProps {
   homeTrendingFilter: string;
   setHomeTrendingFilter: (f: string) => void;
   setShowWalletModal: (show: boolean) => void;
-  handleAirdropTestSol: () => void;
   updateWalletBalance: (pubkey: string) => void;
   setShowReceiveModal: (show: boolean) => void;
   setTradeViewMode: (mode: 'list' | 'detail') => void;
@@ -39,7 +37,6 @@ export interface HomeScreenProps {
 }
 
 export function HomeScreen({
-  isDemoMode,
   activeWallet,
   isRefreshingBalance,
   totalPortfolioUsd,
@@ -56,7 +53,6 @@ export function HomeScreen({
   homeTrendingFilter,
   setHomeTrendingFilter,
   setShowWalletModal,
-  handleAirdropTestSol,
   updateWalletBalance,
   setShowReceiveModal,
   setTradeViewMode,
@@ -72,25 +68,15 @@ export function HomeScreen({
       {/* Balance Hero â€” Phantom-style centered balance */}
       <div className="balance-hero">
         <div className="balance-hero-label">
-          {isDemoMode ? 'Demo Portfolio' : 'Total Balance'}
-          {isDemoMode ? (
-            <button
-              className="faucet-btn"
-              onClick={handleAirdropTestSol}
-              title="Claim +2.0 Demo SOL paper balance"
-            >
-              + Faucet
-            </button>
-          ) : (
-            <button
-              className="refresh-btn"
-              onClick={() => activeWallet && updateWalletBalance(activeWallet.pubkey)}
-              disabled={isRefreshingBalance}
-              title="Refresh on-chain balance"
-            >
-              {isRefreshingBalance ? 'â†»' : 'â†»'}
-            </button>
-          )}
+          Total Balance
+          <button
+            className="refresh-btn"
+            onClick={() => activeWallet && updateWalletBalance(activeWallet.pubkey)}
+            disabled={isRefreshingBalance}
+            title="Refresh on-chain balance"
+          >
+            {isRefreshingBalance ? 'â†»' : 'â†»'}
+          </button>
         </div>
         <div className="balance-hero-amount">
           ${totalPortfolioUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -159,9 +145,7 @@ export function HomeScreen({
             Spendable {formatSolAmount(walletBalance)} SOL Â· {holdings.length} Token{holdings.length !== 1 ? 's' : ''}
           </div>
           <div className="earn-promo-desc">
-            {isDemoMode
-              ? 'Paper trading mode active. Balances and signatures are simulated locally.'
-              : 'Live Solana mainnet wallet. All swaps and orders pass local transaction validation before signing.'}
+            Live Solana mainnet wallet. Swaps pass native transaction validation and simulation before signing.
           </div>
         </div>
         <button
@@ -178,7 +162,7 @@ export function HomeScreen({
           className={`home-nav-tab ${homeTab === 'trades' ? 'active' : ''}`}
           onClick={() => setHomeTab('trades')}
         >
-          {isDemoMode ? `Positions (${holdings.length})` : `Assets (${holdings.length})`}
+          {`Assets (${holdings.length})`}
         </button>
         <button
           className={`home-nav-tab ${homeTab === 'trending' ? 'active' : ''}`}
@@ -193,8 +177,7 @@ export function HomeScreen({
           {/* Open Trades / Positions Section */}
           <div className="holdings-section">
             <div className="holdings-header">
-              <span>{isDemoMode ? `Positions (${holdings.length})` : 'Assets'}</span>
-              {isDemoMode && <span className="holdings-badge demo">PAPER</span>}
+              <span>Assets</span>
             </div>
 
             {holdings.length === 0 ? (
@@ -233,9 +216,9 @@ export function HomeScreen({
                   <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" style={{marginBottom: '8px'}}>
                     <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
                   </svg>
-                  <div className="empty-state-title">{isDemoMode ? 'No positions yet' : 'No token holdings yet'}</div>
+                  <div className="empty-state-title">No token holdings yet</div>
                   <div className="empty-state-desc">
-                    {isDemoMode ? 'Open your first demo trade with 0.20% fees' : `You have ${formatSolAmount(walletBalance)} SOL available. Swap into trending Solana tokens.`}
+                    {`You have ${formatSolAmount(walletBalance)} SOL available. Swap into trending Solana tokens.`}
                   </div>
                   <button
                     className="empty-state-action"

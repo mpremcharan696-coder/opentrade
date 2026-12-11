@@ -704,13 +704,12 @@ async fn sign_and_submit_swap_candidate_command(
 
         // If submitted by server, track confirmation status on Solana cluster
         if server_result.status == shared_types::swap::SwapExecutionStatus::Submitted {
-            let confirmed = submission::confirm_transaction_status_with_rebroadcast(
+            let confirmed = submission::confirm_transaction_status(
                 &signature_str,
                 candidate.last_valid_block_height,
                 &rpc,
                 45,
                 1500,
-                Some(&signed_tx_base64),
             )
             .await;
             return Ok(confirmed);

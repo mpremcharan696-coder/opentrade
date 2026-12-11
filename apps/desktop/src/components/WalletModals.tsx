@@ -97,7 +97,6 @@ export interface SendModalProps {
   setSendRecipient: (addr: string) => void;
   sendAmount: string;
   setSendAmount: (amount: string) => void;
-  isDemoMode: boolean;
   sendPassword: string;
   setSendPassword: (pwd: string) => void;
   sendError: string | null;
@@ -117,7 +116,6 @@ export function SendModal({
   setSendRecipient,
   sendAmount,
   setSendAmount,
-  isDemoMode,
   sendPassword,
   setSendPassword,
   sendError,
@@ -232,21 +230,18 @@ export function SendModal({
           style={{
             padding: '6px 10px',
             borderRadius: 'var(--radius-sm)',
-            background: isDemoMode ? 'rgba(168, 85, 247, 0.1)' : 'rgba(255, 77, 77, 0.1)',
-            border: `1px solid ${isDemoMode ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255, 77, 77, 0.25)'}`,
-            color: isDemoMode ? '#c084fc' : '#ff6b6b',
+            background: 'rgba(255, 77, 77, 0.1)',
+            border: '1px solid rgba(255, 77, 77, 0.25)',
+            color: '#ff6b6b',
             fontSize: '11px',
             fontWeight: 600,
             marginBottom: '12px',
           }}
         >
-          {isDemoMode
-            ? '🧪 DEMO MODE: Paper transfer simulation only. No real keys or Solana broadcast.'
-            : '🔒 LIVE MODE: Transfers are disabled in Phase 1 and will fail closed safely.'}
+          Mainnet transfers are not enabled in this build. No transaction will be submitted.
         </div>
 
-        {!isDemoMode && (
-          <div style={{ marginBottom: '16px' }}>
+        <div style={{ marginBottom: '16px' }}>
             <label
               style={{
                 display: 'block',
@@ -277,21 +272,7 @@ export function SendModal({
                 ❌ {sendError}
               </div>
             )}
-          </div>
-        )}
-
-        {sendError && isDemoMode && (
-          <div
-            style={{
-              color: 'var(--accent-red)',
-              fontSize: '11px',
-              marginBottom: '12px',
-              fontWeight: 600,
-            }}
-          >
-            ❌ {sendError}
-          </div>
-        )}
+        </div>
 
         <div className="modal-actions">
           <button className="modal-btn-cancel" onClick={onClose} disabled={isSending}>
@@ -299,19 +280,9 @@ export function SendModal({
           </button>
           <button
             className="modal-btn-confirm"
-            onClick={onConfirmSend}
-            disabled={isSending}
-            style={{
-              background: isDemoMode
-                ? 'linear-gradient(135deg, #a855f7, #6366f1)'
-                : undefined,
-            }}
+            disabled
           >
-            {isSending
-              ? 'PROCESSING...'
-              : isDemoMode
-                ? '🧪 SIMULATE DEMO SEND'
-                : '🔴 CONFIRM & SEND (FAILS CLOSED)'}
+            {isSending ? 'PROCESSING...' : 'TRANSFER UNAVAILABLE'}
           </button>
         </div>
       </div>

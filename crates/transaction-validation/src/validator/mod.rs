@@ -1,4 +1,4 @@
-﻿//! Independent transaction decoder and validator for the desktop client.
+//! Independent transaction decoder and validator for the desktop client.
 //!
 //! Validates:
 //! 1. Signer authorization matches expected wallet pubkey.
@@ -56,6 +56,9 @@ pub(super) struct ValidationState {
     pub(super) fee_transfer_found: bool,
     pub(super) fee_amount: u64,
     pub(super) fee_transfer_ix_idx: Option<usize>,
+    pub(super) jito_tip_found: bool,
+    pub(super) jito_tip_amount: u64,
+    pub(super) jito_tip_ix_idx: Option<usize>,
     pub(super) trade_instruction_found: bool,
     pub(super) trade_ix_idx: Option<usize>,
     pub(super) wsol_unwrap_ix_idx: Option<usize>,
@@ -153,7 +156,6 @@ pub enum ValidationError {
     BlockhashMismatch { expected: String, actual: String },
 }
 
-
 /// Independently validate an unsigned swap candidate according to strict Phase 3 rules.
 ///
 /// Security bounds:
@@ -181,7 +183,13 @@ pub fn validate_swap_candidate_with_alts(
     fee_config: &FeeConfig,
     alts: &[AddressLookupTableAccount],
 ) -> Result<HumanReadableReviewSummary, ValidationError> {
-    validate_swap_candidate_with_alts_and_creator_vault(candidate, expected_signer, fee_config, alts, None)
+    validate_swap_candidate_with_alts_and_creator_vault(
+        candidate,
+        expected_signer,
+        fee_config,
+        alts,
+        None,
+    )
 }
 
 /// Validates a candidate and, for LaunchLab, binds its creator fee vault to pool state
@@ -339,6 +347,27 @@ pub fn validate_swap_candidate_with_alts_and_creator_vault(
     for (idx, key) in static_keys.iter().enumerate() {
         if message.is_signer(idx) && key != expected_signer {
             return Err(ValidationError::UnexpectedSigner(*key));
+        }
+    }
+    if candidate.jito_tip_lamports > 0 {
+        let tip_key = candidate
+            .jito_tip_recipient
+            .as_deref()
+            .ok_or_else(|| ValidationError::InvalidIntent("Missing Jito tip recipient".into()))?
+            .parse::<Pubkey>()
+            .map_err(|e| {
+                ValidationError::InvalidIntent(format!("Invalid Jito tip recipient: {e}"))
+            })?;
+        let ix = static_keys
+            .iter()
+            .position(|key| *key == tip_key)
+            .ok_or_else(|| {
+                ValidationError::InvalidIntent(
+                    "Jito tip account must be static, not ALT-loaded".into(),
+                )
+            })?;
+        if !message.is_maybe_writable(ix, None) {
+            return Err(ValidationError::UnauthorizedWritableAccount(tip_key));
         }
     }
 

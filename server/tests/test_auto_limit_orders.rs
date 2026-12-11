@@ -802,6 +802,8 @@ async fn test_auto_tampered_candidates_and_legacy_provider_migration() {
         address_lookup_tables: vec![],
         summary,
         order_trigger_leg: None,
+        jito_tip_lamports: 0,
+        jito_tip_recipient: None,
     };
 
     let val_res = validate_limit_order_candidate(

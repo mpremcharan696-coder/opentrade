@@ -266,6 +266,8 @@ impl LimitOrderKeeper {
 
         Ok((
             PreparedSwapCandidate {
+                jito_tip_lamports: 0,
+                jito_tip_recipient: None,
                 candidate_id,
                 selected_route_source: "launchlab".to_string(),
                 venue: "Raydium LaunchLab".to_string(),

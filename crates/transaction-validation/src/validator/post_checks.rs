@@ -1,4 +1,4 @@
-﻿use solana_sdk::pubkey::Pubkey;
+use solana_sdk::pubkey::Pubkey;
 
 use shared_types::fee::CONFIGURED_PLATFORM_TREASURY;
 use shared_types::swap::HumanReadableReviewSummary;
@@ -33,6 +33,36 @@ pub(super) fn finalize_and_build_summary(
 
     if !trade_instruction_found {
         return Err(ValidationError::MissingTradeInstruction);
+    }
+    if candidate.jito_tip_lamports > 0 {
+        if candidate.jito_tip_lamports < 1_000
+            || candidate.jito_tip_recipient.is_none()
+            || !st.jito_tip_found
+            || st.jito_tip_amount != candidate.jito_tip_lamports
+        {
+            return Err(ValidationError::FeeAmountMismatch {
+                expected: candidate.jito_tip_lamports.max(1_000),
+                actual: st.jito_tip_amount,
+            });
+        }
+        if let (Some(tip), Some(trade)) = (st.jito_tip_ix_idx, st.trade_ix_idx) {
+            if tip <= trade {
+                return Err(ValidationError::InstructionOrderingViolation(
+                    "Jito tip must follow the swap".into(),
+                ));
+            }
+        }
+        if let (Some(tip), Some(fee)) = (st.jito_tip_ix_idx, st.fee_transfer_ix_idx) {
+            if tip <= fee {
+                return Err(ValidationError::InstructionOrderingViolation(
+                    "Jito tip must follow platform fee".into(),
+                ));
+            }
+        }
+    } else if candidate.jito_tip_recipient.is_some() || st.jito_tip_found {
+        return Err(ValidationError::DangerousInstruction(
+            "Unexpected Jito tip in a no-tip candidate".into(),
+        ));
     }
 
     // Independently enforce fee amount: candidate summary fee and instruction transfer must both match expected_platform_fee
@@ -209,6 +239,16 @@ pub(super) fn finalize_and_build_summary(
         minimum_output_display,
         slippage_display: format!("{:.1}%", candidate.slippage_bps as f64 / 100.0),
         platform_fee_display: format!("{:.6} SOL", fee_amount as f64 / 1e9),
+        venue_fee_display: candidate
+            .summary
+            .venue_fee_atomic
+            .map(|v| format!("{} atomic (quote-reported)", v))
+            .unwrap_or_else(|| "Included in quote / not reported".to_string()),
+        jito_tip_display: format!(
+            "{:.9} SOL ({} lamports)",
+            candidate.jito_tip_lamports as f64 / 1e9,
+            candidate.jito_tip_lamports
+        ),
         platform_fee_recipient_verified: true,
         priority_fee_display: format!("{} CU @ {} Âµ-lamports", cu_limit, priority_fee),
         rent_cost_display: format!(

@@ -297,6 +297,23 @@ pub async fn sign_swap_candidate_locally<R: SolanaRpc>(
     fee_tier: Option<FeeTier>,
     rpc: &R,
 ) -> Result<(String, String), SwapSubmissionResult> {
+    if candidate.jito_tip_lamports < 1_000 {
+        return Err(SwapSubmissionResult { status: SwapExecutionStatus::Failed, signature: None, slot: None, confirmations: None, error: Some("Jito bundle tip must be at least 1,000 lamports".into()), logs: Vec::new(), explorer_url: None, blockhash_expired: false });
+    }
+    let tip_recipient = candidate.jito_tip_recipient.as_deref().unwrap_or_default();
+    let trusted_tip = async {
+        let response = reqwest::Client::new().post("https://mainnet.block-engine.jito.wtf/api/v1/bundles")
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"getTipAccounts","params":[]})).send().await.map_err(|e|e.to_string())?;
+        if !response.status().is_success() { return Err(format!("Jito HTTP {}", response.status())); }
+        let body: serde_json::Value=response.json().await.map_err(|e|e.to_string())?;
+        let list=body.get("result").and_then(|v|v.as_array()).ok_or_else(||"Missing Jito tip account list".to_string())?;
+        Ok::<bool,String>(list.iter().any(|v|v.as_str()==Some(tip_recipient)))
+    }.await;
+    match trusted_tip {
+        Ok(true) => {},
+        Ok(false) => return Err(SwapSubmissionResult { status: SwapExecutionStatus::Failed, signature: None, slot: None, confirmations: None, error: Some("Jito tip recipient is not currently trusted by Jito".into()), logs: Vec::new(), explorer_url: None, blockhash_expired: false }),
+        Err(error) => return Err(SwapSubmissionResult { status: SwapExecutionStatus::Failed, signature: None, slot: None, confirmations: None, error: Some(format!("Could not verify Jito tip recipient: {error}")), logs: Vec::new(), explorer_url: None, blockhash_expired: false }),
+    }
     // 1. Mainnet Safety Gate enforcement
     if !cluster_safety_confirmed {
         return Err(SwapSubmissionResult {
@@ -1160,6 +1177,8 @@ mod tests {
         };
 
         PreparedSwapCandidate {
+            jito_tip_lamports: 0,
+            jito_tip_recipient: None,
             candidate_id: "test_candidate_1".to_string(),
             selected_route_source: "pump_bonding_curve".to_string(),
             venue: "Pump.fun Bonding Curve".to_string(),
@@ -2104,6 +2123,8 @@ mod tests {
         let b64 = base64::engine::general_purpose::STANDARD.encode(&tx_bytes);
 
         PreparedSwapCandidate {
+            jito_tip_lamports: 0,
+            jito_tip_recipient: None,
             candidate_id: "candidate_test_alt_123".to_string(),
             selected_route_source: "jupiter".to_string(),
             venue: "Jupiter".to_string(),

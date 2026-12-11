@@ -1,25 +1,19 @@
-﻿use axum::Json;
+use super::launchlab_rpc::fetch_launchlab_creator_fee_vault_from_rpc;
+use crate::solana_rpc::redact_url_credentials;
+use crate::state::AppState;
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use base64::Engine;
 use serde_json::json;
+use shared_types::swap::{SubmitSignedSwapRequest, SwapExecutionStatus, SwapSubmissionResult};
 use solana_sdk::message::VersionedMessage;
 use solana_sdk::pubkey::Pubkey;
 use solana_sdk::transaction::VersionedTransaction;
-use shared_types::swap::{SubmitSignedSwapRequest, SwapExecutionStatus, SwapSubmissionResult};
-use crate::solana_rpc::redact_url_credentials;
-use crate::state::AppState;
-use super::launchlab_rpc::fetch_launchlab_creator_fee_vault_from_rpc;
-async fn broadcast_to_helius_rpc(
-    rpc_url: &str,
-    signed_tx_base64: &str,
-) -> Result<String, (bool, String, Vec<String>)> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(15000))
-        .build()
-        .map_err(|e| (false, format!("Transport client error: {}", e), Vec::new()))?;
-
-    crate::solana_rpc::send_signed_transaction(&client, rpc_url, signed_tx_base64).await
+async fn broadcast_to_jito(signed_tx_base64: &str) -> Result<String, (bool, String, Vec<String>)> {
+    crate::jito::send_bundle(signed_tx_base64)
+        .await
+        .map_err(|(preflight, error)| (preflight, error, Vec::new()))
 }
 
 /// Handler for `POST /api/v1/swap/submit`.
@@ -32,8 +26,7 @@ async fn broadcast_to_helius_rpc(
 /// 5. Signed transaction message matches the validated candidate's message.
 /// 6. Authoritative Address Lookup Tables are independently fetched from RPC and validated against candidate state.
 ///
-/// Submits:
-/// Submits the validated signed transaction to the configured Helius RPC via `sendTransaction` with preflight GUARANTEED enabled.
+/// Submits the validated signed transaction as a one-transaction Jito bundle.
 pub async fn submit_signed_swap_handler(
     State(state): State<AppState>,
     Json(req): Json<SubmitSignedSwapRequest>,
@@ -205,34 +198,51 @@ pub async fn submit_signed_swap_handler(
     let expected_creator_vault = if req.candidate.selected_route_source == "launchlab"
         || req.candidate.selected_route_source == "raydium_launchlab"
     {
-        let vault = fetch_launchlab_creator_fee_vault_from_rpc(&state.inner.rpc_url, &req.candidate)
-            .await
-            .map_err(|e| (
+        let vault = fetch_launchlab_creator_fee_vault_from_rpc(
+            &state.inner.rpc_url,
+            &req.candidate,
+        )
+        .await
+        .map_err(|e| {
+            (
                 StatusCode::BAD_REQUEST,
                 Json(json!({
                     "error": format!("Authoritative LaunchLab pool verification failed: {}", e)
                 })),
-            ))?;
+            )
+        })?;
         Some(vault)
-    } else { None };
+    } else {
+        None
+    };
 
-    if let Err(e) = transaction_validation::validator::validate_swap_candidate_with_alts_and_creator_vault(
-        &req.candidate,
-        &expected_signer,
-        &state.inner.fee_config,
-        &on_chain_alts,
-        expected_creator_vault,
-    ) {
+    if let Err(e) =
+        transaction_validation::validator::validate_swap_candidate_with_alts_and_creator_vault(
+            &req.candidate,
+            &expected_signer,
+            &state.inner.fee_config,
+            &on_chain_alts,
+            expected_creator_vault,
+        )
+    {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": format!("Platform fee verification failed: {}", e) })),
         ));
     }
 
+    let trusted_tip = crate::jito::is_tip_account(req.candidate.jito_tip_recipient.as_deref().unwrap_or_default()).await.map_err(|e| (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({"error":format!("Jito tip validation unavailable: {e}")})),
+    ))?;
+    if req.candidate.jito_tip_lamports < 1_000 || !trusted_tip {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"error":"Candidate Jito tip does not match current Jito tip-account policy"}))));
+    }
+
     // 8. Submit through configured Helius RPC with redacted credentials in logs
     let redacted_rpc = redact_url_credentials(&state.inner.rpc_url);
     tracing::info!(
-        "Submitting validated signed transaction {} for {} to Helius RPC ({})",
+        "Submitting validated signed transaction {} for {} to Jito; configured RPC ({}) is used for state validation",
         signature_str,
         expected_signer,
         redacted_rpc
@@ -240,16 +250,22 @@ pub async fn submit_signed_swap_handler(
 
     let explorer_url = format!("https://solscan.io/tx/{}", signature_str);
 
-    match broadcast_to_helius_rpc(&state.inner.rpc_url, &req.signed_tx_base64).await {
-        Ok(sig) => {
-            tracing::info!("Helius RPC accepted transaction: {}", sig);
+    match broadcast_to_jito(&req.signed_tx_base64).await {
+        Ok(bundle_id) => {
+            tracing::info!(
+                "Jito accepted bundle {} for transaction {}",
+                bundle_id,
+                signature_str
+            );
             Ok(Json(SwapSubmissionResult {
                 status: SwapExecutionStatus::Submitted,
-                signature: Some(sig),
+                signature: Some(signature_str.clone()),
                 slot: None,
                 confirmations: None,
                 error: None,
-                logs: Vec::new(),
+                logs: vec![format!(
+                    "Jito bundle accepted: {bundle_id}; awaiting on-chain confirmation"
+                )],
                 explorer_url: Some(explorer_url),
                 blockhash_expired: false,
             }))
@@ -257,7 +273,7 @@ pub async fn submit_signed_swap_handler(
         Err((is_sim_failure, msg, logs)) => {
             if is_sim_failure {
                 tracing::warn!(
-                    "Helius RPC preflight simulation rejected transaction {}: {}",
+                    "Jito rejected transaction bundle {}: {}",
                     signature_str,
                     msg
                 );
@@ -266,20 +282,24 @@ pub async fn submit_signed_swap_handler(
                     signature: Some(signature_str.clone()),
                     slot: None,
                     confirmations: None,
-                    error: Some(format!("Helius RPC preflight simulation rejected: {}", msg)),
+                    error: Some(format!("Jito bundle submission rejected: {}", msg)),
                     logs,
                     explorer_url: Some(explorer_url),
                     blockhash_expired: false,
                 }))
             } else {
-                tracing::error!("Helius RPC transport error for {}: {}", signature_str, msg);
+                tracing::error!(
+                    "Jito submission status ambiguous for {}: {}",
+                    signature_str,
+                    msg
+                );
                 Ok(Json(SwapSubmissionResult {
                     status: SwapExecutionStatus::Unknown,
                     signature: Some(signature_str.clone()),
                     slot: None,
                     confirmations: None,
                     error: Some(format!(
-                        "Ambiguous Helius RPC submission error: {}. Transaction status is Unknown. Check transaction signature on Solscan: {}",
+                        "Ambiguous Jito submission error: {}. Transaction status is Unknown. Check transaction signature on Solscan: {}",
                         msg, signature_str
                     )),
                     logs,
@@ -290,4 +310,3 @@ pub async fn submit_signed_swap_handler(
         }
     }
 }
-

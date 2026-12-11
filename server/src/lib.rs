@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod jito;
 pub mod jupiter;
 pub mod limit_orders;
 pub mod routes;

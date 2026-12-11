@@ -158,6 +158,7 @@ async fn main() {
         state_slot: None,
         fee_tier: Some(FeeTier::Default),
         priority_fee_micro_lamports: Some(50_000),
+        jito_tip_lamports: Some("10000".to_string()),
     };
 
     println!("1. Preparing PumpSwap Buy candidate from strategy server...");
@@ -232,6 +233,7 @@ async fn main() {
             state_slot: None,
             fee_tier: Some(FeeTier::Default),
             priority_fee_micro_lamports: Some(50_000),
+            jito_tip_lamports: Some("10000".to_string()),
         };
 
         println!("1. Preparing PumpSwap Sell candidate...");
@@ -303,6 +305,7 @@ async fn main() {
         state_slot: None,
         fee_tier: Some(FeeTier::Default),
         priority_fee_micro_lamports: Some(50_000),
+        jito_tip_lamports: Some("10000".to_string()),
     };
 
     println!("1. Preparing Jupiter Swap V2 candidate from strategy server...");
@@ -378,6 +381,7 @@ async fn main() {
             state_slot: None,
             fee_tier: Some(FeeTier::Default),
             priority_fee_micro_lamports: Some(50_000),
+            jito_tip_lamports: Some("10000".to_string()),
         };
 
         println!("1. Preparing Jupiter Sell candidate...");

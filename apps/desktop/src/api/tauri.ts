@@ -1,4 +1,4 @@
-﻿export const PUBLIC_SOLANA_RPC = 'https://api.mainnet-beta.solana.com';
+export const PUBLIC_SOLANA_RPC = 'https://api.mainnet-beta.solana.com';
 // Tauri IPC invoke wrapper with web fallback
 export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
@@ -259,35 +259,8 @@ export async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>
     }
   }
   if (cmd === 'provision_mode2_dedicated_wallet_command') {
-    const ownerPubkey = (args as any)?.owner_pubkey;
-    const serverUrl = (args as any)?.server_url || 'http://localhost:8080';
-    try {
-      const res = await fetch(`${serverUrl.replace(/\/$/, '')}/api/v1/limit-orders/mode2/provision-wallet`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          payload: {
-            purpose: "Mode 2 Dedicated Trading Sub-Wallet",
-            policy_version: 1,
-            client_acknowledgement: "I consent to the server holding the isolated key for this sub-wallet."
-          },
-          user_pubkey: ownerPubkey,
-          nonce: Date.now().toString(),
-          timestamp_ms: Date.now(),
-          network: "mainnet-beta",
-          endpoint: "/api/v1/limit-orders/mode2/provision-wallet",
-          action: "provision_wallet",
-          signature_base58: "simulated_browser_signature"
-        }),
-      });
-      const json = await res.json();
-      if (!json.success) throw new Error(json.error || 'Failed to provision dedicated wallet');
-      return json.data as T;
-    } catch (e: any) {
-      throw new Error(`Provisioning failed: ${e.message}`);
-    }
-  }
-  if (cmd === 'sign_and_submit_limit_order_locally_command') {
+    throw new Error('Dedicated wallet provisioning requires the native desktop app and wallet-signed authorization.');
+  }  if (cmd === 'sign_and_submit_limit_order_locally_command') {
     throw new Error('Local signing is refused outside the native desktop app. Keystores and local signing require Tauri desktop runtime.');
   }
   throw new Error(`Command ${cmd} not implemented in fallback`);

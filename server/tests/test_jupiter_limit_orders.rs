@@ -358,6 +358,8 @@ fn test_jupiter_candidate_validation_rejects_tampering_and_bad_alts() {
             summary,
             order_trigger_leg: None,
             address_lookup_tables: vec![],
+            jito_tip_lamports: 0,
+            jito_tip_recipient: None,
         }
     };
 

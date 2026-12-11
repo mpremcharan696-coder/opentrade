@@ -1,4 +1,4 @@
-﻿import type { TokenItem, WalletSummary } from '../types/trading';
+import type { TokenItem } from '../types/trading';
 export const DEX_LABELS: Record<string, string> = {
   pump: 'Pump.fun',
   pumpswap: 'PumpSwap',
@@ -212,10 +212,3 @@ export const DEFAULT_TOKENS: TokenItem[] = [
     poolCount: 2,
   },
 ];
-
-export const DEMO_PAPER_WALLET: WalletSummary = {
-  pubkey: 'DemoPaperWallet11111111111111111111111111',
-  label: 'Demo Paper Wallet',
-  is_default: false,
-};
-

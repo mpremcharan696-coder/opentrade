@@ -1,4 +1,4 @@
-﻿use base64::Engine;
+use base64::Engine;
 use solana_sdk::address_lookup_table::AddressLookupTableAccount;
 use solana_sdk::address_lookup_table::program::id as address_lookup_table_program_id;
 use solana_sdk::address_lookup_table::state::AddressLookupTable;
@@ -9,8 +9,8 @@ use solana_sdk::transaction::VersionedTransaction;
 use shared_types::fee::FeeConfig;
 use shared_types::swap::{HumanReadableReviewSummary, PreparedSwapCandidate, SwapValidationResult};
 
-use crate::simulator::simulate_transaction_rpc;
 use super::{ValidationError, WSOL_MINT_STR, validate_swap_candidate_with_alts};
+use crate::simulator::simulate_transaction_rpc;
 /// Enforces:
 /// 1. Account owner is strictly AddressLookupTab1e1111111111111111111111111
 /// 2. State deserializes with official SDK AddressLookupTable
@@ -187,6 +187,8 @@ pub async fn validate_and_simulate_swap_candidate(
                         candidate.summary.platform_fee_atomic
                     ),
                     platform_fee_recipient_verified: false,
+                    venue_fee_display: "Not reported".into(),
+                    jito_tip_display: format!("{} lamports", candidate.jito_tip_lamports),
                     priority_fee_display: "0".to_string(),
                     rent_cost_display: "0".to_string(),
                     total_sol_estimated_display: "0".to_string(),
@@ -210,6 +212,8 @@ pub async fn validate_and_simulate_swap_candidate(
             slippage_display: format!("{:.1}%", candidate.slippage_bps as f64 / 100.0),
             platform_fee_display: format!("{} atomic", candidate.summary.platform_fee_atomic),
             platform_fee_recipient_verified: false,
+            venue_fee_display: "Not reported".into(),
+            jito_tip_display: format!("{} lamports", candidate.jito_tip_lamports),
             priority_fee_display: "0".to_string(),
             rent_cost_display: "0".to_string(),
             total_sol_estimated_display: "0".to_string(),

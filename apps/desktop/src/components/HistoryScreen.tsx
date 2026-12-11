@@ -2,16 +2,15 @@ import { formatExactTokenAmount, formatSolAmount, formatTokenAmount, type Comple
 
 export interface HistoryScreenProps {
   orderHistory: CompletedOrder[];
-  isDemoMode: boolean;
 }
 
-export function HistoryScreen({ orderHistory, isDemoMode }: HistoryScreenProps) {
+export function HistoryScreen({ orderHistory }: HistoryScreenProps) {
   return (
     <div>
       <div className="activity-header">
         <h2 className="activity-title">Activity</h2>
         <span className="activity-count">
-          {orderHistory.length} {isDemoMode ? 'simulation' : 'transaction'}
+          {orderHistory.length} transaction
           {orderHistory.length !== 1 ? 's' : ''}
         </span>
       </div>
@@ -33,12 +32,10 @@ export function HistoryScreen({ orderHistory, isDemoMode }: HistoryScreenProps) 
             <polyline points="12 6 12 12 16 14" />
           </svg>
           <div className="empty-state-title">
-            {isDemoMode ? 'No demo trades yet' : 'No transactions yet'}
+            No transactions yet
           </div>
           <div className="empty-state-desc">
-            {isDemoMode
-              ? 'Paper trade simulations will appear here.'
-              : 'Live transactions will appear here with execution metrics.'}
+            Live transactions will appear here with execution details.
           </div>
         </div>
       ) : (
@@ -109,22 +106,16 @@ export function HistoryScreen({ orderHistory, isDemoMode }: HistoryScreenProps) 
 
                 <div className="activity-item-footer">
                   <span className="activity-sig">
-                    {item.signature.startsWith('SIMULATED_')
-                      ? `${item.signature.slice(0, 18)}…`
-                      : `${item.signature.slice(0, 8)}…${item.signature.slice(-6)}`}
+                    {`${item.signature.slice(0, 8)}…${item.signature.slice(-6)}`}
                   </span>
-                  {item.signature.startsWith('SIMULATED_') ? (
-                    <span className="activity-sim-badge">SIMULATED</span>
-                  ) : (
-                    <a
-                      href={`https://solscan.io/tx/${item.signature}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="activity-explorer-link"
-                    >
-                      View on Solscan ↗
-                    </a>
-                  )}
+                  <a
+                    href={`https://solscan.io/tx/${item.signature}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="activity-explorer-link"
+                  >
+                    View on Solscan ↗
+                  </a>
                 </div>
               </div>
             );
